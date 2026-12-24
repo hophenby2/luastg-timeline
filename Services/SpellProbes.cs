@@ -23,11 +23,11 @@ internal static class SpellProbes
         """(?:--)?\[(=*)\[[\s\S]*?\]\1\]|--[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[\p{L}_][\p{L}\p{N}_]*|\S""",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(3));
 
-    public static string Insert(string code, SpellCaptureOptions options)
+    public static string Insert(string code, SpellCaptureOptions options, int lineOffset=0)
     {
         var output = new StringBuilder(code.Length);
         var blocks = new Stack<Block>();
-        int line = 1, previous = 0, copied = 0;
+        int line = 1+lineOffset, previous = 0, copied = 0;
         string prior = "", beforePrior = "";
         void Probe(Block block, int at)
         {

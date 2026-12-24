@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace LuaSTGTimeline.Services;
 
@@ -43,7 +44,7 @@ internal sealed record SoloProject(string Root, string Input, Phase[] Phases)
             throw new InvalidDataException("当前适配器支持 solo.lua 和 mod/GAME/solo 下的攻击模块。");
         using var work=new Worker();
         work.Copy(root,Solo+"/catalog.lua");
-        work.Copy(root,Solo+"/river/score.lua");
+        if (File.Exists(Local(root,Solo+"/river/score.lua"))) work.Copy(root,Solo+"/river/score.lua");
         await work.Run(["list"],null,cancel);
         var phases=JsonSerializer.Deserialize<Phase[]>(File.ReadAllText(work.PathOf("catalog.json")),Json);
         if (phases==null || phases.Length==0 || phases.Any(p=>p.Id<=0 || p.Seconds<=0 || string.IsNullOrEmpty(p.Key)))
@@ -59,18 +60,46 @@ internal sealed record SoloProject(string Root, string Input, Phase[] Phases)
         var directory=Local(Root,Solo);
         var iter=new EnumerationOptions { RecurseSubdirectories=true, AttributesToSkip=FileAttributes.ReparsePoint, MaxRecursionDepth=4 };
         var files=Directory.EnumerateFiles(directory,"*.lua",iter)
-            .Select(p=>Path.GetRelativePath(Root,p).Replace('\\','/')).Append(Solo+".lua");
+            .Select(p=>Path.GetRelativePath(Root,p).Replace('\\','/')).Append(Solo+".lua").ToArray();
+        string module=files.SingleOrDefault(p=>Path.GetFileNameWithoutExtension(p)==phase.Key);
+        string family=module?[..module.LastIndexOf('/')];
+        bool probe=opt.SampleParameters || opt.SampleLoopVariables;
         foreach (var file in files)
         {
+            // Common modules, the selected attack family, and catalog dependencies only.
+            if(file.LastIndexOf('/')>Solo.Length && file!=Solo+"/river/score.lua" &&
+                (family==null || !file.StartsWith(family+"/",StringComparison.Ordinal))) continue;
+            if(family!=null && file.StartsWith(family+"/",StringComparison.Ordinal) && file!=module &&
+                family!=Solo+"/river" && file!=family+"/art.lua") continue;
             string text=File.ReadAllText(Local(Root,file));
             var leaf=Path.GetFileNameWithoutExtension(file);
-            if (leaf=="patterns" || leaf==phase.Key || leaf=="solo" || leaf=="art" && file.Contains("/journeys/"))
+            if (leaf=="patterns" || file==module || leaf=="solo" || leaf=="figures")
                 sources[file]=text;
-            if (leaf==phase.Key && (opt.SampleParameters || opt.SampleLoopVariables))
+            if ((file==module || leaf=="figures") && probe)
                 text=SpellProbes.Insert(text,opt);
+            if (file==Solo+".lua")
+            {
+                text=text.Replace("local function register(fight)","local function register(fight) if fight.key~=__selected_key then return end ");
+                text=text.Replace("local card=makeCard(fight,def,i==#fight.phases)","if def.id==__selected_id then local card=makeCard(fight,def,i==#fight.phases)");
+                if(text.Contains("if def.id==__selected_id then"))
+                    text=ReplaceOnce(text,"boss.card.add({{card,key}},S.level,def.name,def.id)","boss.card.add({{card,key}},S.level,def.name,def.id) end");
+            }
+            if (file==Solo+"/art.lua")
+                text=Regex.Replace(text,@"(?m)^dofile\('(?<family>mod/GAME/solo/\w+)/art\.lua'\)\([^\r\n]*\)",
+                    m=>m.Groups["family"].Value==family ? m.Value : "");
+            if (file==Solo+"/journeys/art.lua" && phase.Key=="steam")
+                text=text.Replace("then drawEngine(s.engine) end","then __paint(s.engine); drawEngine(s.engine); __paint(nil) end");
             if (leaf=="patterns")
             {
                 // Work on a private copy only. Preserve line numbers and the original movement order.
+                text=text.Replace("local function register(folder,key)","local function register(folder,key) if key~=__selected_key then return end ");
+                int first=text.IndexOf("local function fan(",StringComparison.Ordinal);
+                int last=text.IndexOf(module==null?"local function move(":"local attacks=",StringComparison.Ordinal);
+                if (first>=0 && last>first && probe)
+                {
+                    var options=module==null ? opt : opt with { SampleParameters=false };
+                    text=text[..first]+SpellProbes.Insert(text[first..last],options,text.AsSpan(0,first).Count('\n'))+text[last..];
+                }
                 text=ReplaceOnce(text,"s.live[#s.live+1]=b","s.live[#s.live+1]=b; __spawn(b)");
                 text=ReplaceOnce(text,"b.track(s,b,n)","__track(b); b.track(s,b,n); __track(nil)");
             }

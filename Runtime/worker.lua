@@ -39,9 +39,14 @@ if command=='list' then
     return
 end
 assert(opt.phase,'所选阶段不在当前目录中')
+env.__selected_key=opt.phase.key
+env.__selected_id=opt.id
 math.randomseed(opt.seed)
 local inspect=dofile('inspect.lua')(env,opt,codec)
 local art=dofile('drawing.lua')(env,codec,opt.paint)
+function env.__paint(shot)
+    art.begin(shot and inspect.refs[shot] and inspect.refs[shot].id or 3)
+end
 local stage={group={New=function()end,AddStage=function()return {}end},current_stage={}}
 env.stage,env.stage_selects=stage,{}
 env.lstg={var={}}
@@ -105,6 +110,7 @@ local function emit(o,kind,name,timer,ref)
     row.vx,row.vy=ref.x and o.x-ref.x or 0,ref.y and o.y-ref.y or 0
     ref.x,ref.y=o.x,o.y
     local spr=o.img and art.image(o.img)
+    if spr then art.use(spr) end
     row.image=spr and spr.id or 0
     row.a,row.b=o.a or (spr and spr.a) or 0,o.b or (spr and spr.b) or 0
     row.flags=(o.colli and 1 or 0)+(o.rect and 2 or 0)+(o.hide and 4 or 0)
@@ -135,7 +141,7 @@ for i=1,frames do
     emit(boss,2,solo.byKey[opt.phase.key].name,i-1,bossref)
     emit(player,1,'自机',i-1,inspect.refs[player])
     emit(bg,5,'背景',bg.timer,inspect.refs[bg])
-    inspect.params(lines,boss,nil,{solo_state=inspect.boss(state),solo_delay=boss.solo_delay,hp=card.hp,ani=boss.ani})
+    inspect.params(lines,boss,nil,{solo_state=inspect.boss(state),solo_delay=boss.solo_delay,hp=card.hp,ani=boss.ani,vx=boss.vx,vy=boss.vy})
     inspect.params(lines,player,nil,{img=player.img})
     inspect.params(lines,bg,nil,{key=bg.key,final=bg.final,layer=bg.layer})
     if opt.paint then

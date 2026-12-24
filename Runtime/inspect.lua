@@ -105,7 +105,7 @@ return function(env,opt,codec)
                 attrs.solo_shot=fields(b,skip)
                 attrs.img,attrs._a,attrs.layer=obj.img,obj._a,obj.layer
                 attrs.hscale,attrs.vscale=obj.hscale,obj.vscale
-                attrs.engine_vx,attrs.engine_vy=obj.vx,obj.vy
+                attrs.vx,attrs.vy=obj.vx,obj.vy
             end
         end
         record(lines,b or obj,attrs)

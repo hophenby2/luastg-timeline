@@ -68,6 +68,7 @@ internal sealed class SpellTimeline : IDisposable
     private readonly record struct Entry(long Offset,int Count,int Bullets,int Draws,int Packed,int Raw,int Size);
     private readonly List<Entry> index=new();
     private readonly FileStream stream;
+    private readonly long frameStart;
     private const int RowBytes=60,HeaderBytes=32,MaxBytes=384*1024*1024;
     private const string Magic="LSTGTL01";
     private int parameterFrame=-1;
@@ -78,7 +79,7 @@ internal sealed class SpellTimeline : IDisposable
     public Phase Card { get; private set; }
     public SpellCaptureOptions Options { get; private set; }
     public int Count=>index.Count;
-    public long Bytes=>stream.Length;
+    public long Bytes=>stream.Length-frameStart;
     public int Bullets(int frame)=>index[frame].Bullets;
     public string ClassName(Sample item)=>Resources.Labels.ElementAtOrDefault(item.NameId-1)??"";
     public string Source(Sample item)=>Resources.Sources.ElementAtOrDefault(item.Source-1)??"";
@@ -90,6 +91,11 @@ internal sealed class SpellTimeline : IDisposable
     {
         stream=new FileStream(Path.Combine(Path.GetTempPath(),$"lstgtimeline-{Guid.NewGuid():N}.frames"),
             FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,65536,FileOptions.DeleteOnClose);
+    }
+    private SpellTimeline(FileStream input)
+    {
+        stream=input;
+        frameStart=input.Position;
     }
     public void Dispose()=>stream.Dispose();
     public SpellParameters Parameters(int frame)
@@ -138,7 +144,21 @@ internal sealed class SpellTimeline : IDisposable
         return result;
     }
 
-    private void Append(ReadOnlySpan<byte> bytes,Action<int> load=null)
+    private int IndexFrame(ReadOnlySpan<byte> bytes,long pos,long available,out int revision)
+    {
+        if(bytes.Length<HeaderBytes)throw new InvalidDataException("帧头不完整。");
+        var h=MemoryMarshal.Cast<byte,int>(bytes[..HeaderBytes]);
+        if (h[0]!=Count+1 || h[0]>Options.Frames || h[1] is <1 or >65536 || h[2]<0 || h[2]>h[1]
+            || h[3] is <0 or >131072 || h[4] is <0 or >67108864 || h[5] is <0 or >67108864
+            || h[6] is <0 or >16777216 || h[7]<1 || (h[3]==0)!=(h[6]==0) || (h[4]==0)!=(h[5]==0))
+            throw new InvalidDataException("无效的采样帧头。");
+        int n=HeaderBytes+h[1]*RowBytes+h[4]+h[6];
+        if(available<n)throw new InvalidDataException("帧数据不完整。");
+        revision=h[7];
+        index.Add(new(pos+HeaderBytes,h[1],h[2],h[3],h[4],h[5],h[6]));
+        return n;
+    }
+    private void Append(ReadOnlySpan<byte> bytes,Action<int> load)
     {
         if(stream.Length+bytes.Length>MaxBytes) throw new InvalidDataException("回放超出 384 MiB。");
         var blockStart=stream.Length;
@@ -149,15 +169,7 @@ internal sealed class SpellTimeline : IDisposable
         {
             while (!bytes.IsEmpty)
             {
-                if(bytes.Length<HeaderBytes)throw new InvalidDataException("帧头不完整。");
-                var h=MemoryMarshal.Cast<byte,int>(bytes[..HeaderBytes]);
-                if (h[0]!=Count+1 || h[0]>Options.Frames || h[1] is <1 or >65536 || h[2]<0 || h[2]>h[1]
-                    || h[3] is <0 or >131072 || h[4] is <0 or >67108864 || h[5] is <0 or >67108864
-                    || h[6] is <0 or >16777216 || h[7]<1) throw new InvalidDataException("无效的采样帧头。");
-                int n=HeaderBytes+h[1]*RowBytes+h[4]+h[6];
-                if(bytes.Length<n)throw new InvalidDataException("帧数据不完整。");
-                revision=h[7];
-                index.Add(new(pos+HeaderBytes,h[1],h[2],h[3],h[4],h[5],h[6]));
+                int n=IndexFrame(bytes,pos,bytes.Length,out revision);
                 pos+=n;bytes=bytes[n..];
             }
             load?.Invoke(revision);
@@ -169,7 +181,7 @@ internal sealed class SpellTimeline : IDisposable
         if(!Options.CaptureDrawing)return;
         foreach(var path in Resources.Images.Where(i=>i.Text==null).Select(i=>i.Path).Distinct())
         {
-            if(textures.ContainsKey(path))continue;
+            if(string.IsNullOrEmpty(path) || textures.ContainsKey(path))continue;
             var f=SoloProject.Local(root,path);
             if(!File.Exists(f))continue;
             if(new FileInfo(f).Length>16*1024*1024)throw new InvalidDataException("纹理过大 "+path);
@@ -226,7 +238,7 @@ internal sealed class SpellTimeline : IDisposable
                 var bytes=JsonSerializer.SerializeToUtf8Bytes(info,SoloProject.Json);
                 if(bytes.Length>64*1024*1024)throw new InvalidDataException("回放资源过大。");
                 writer.Write(bytes.Length);writer.Write(bytes);
-                stream.Position=0;stream.CopyTo(f);
+                stream.Position=frameStart;stream.CopyTo(f);
             }
             File.Move(tmp,dest,true);
         }
@@ -234,26 +246,34 @@ internal sealed class SpellTimeline : IDisposable
     }
     public static SpellTimeline Open(string path)
     {
-        var data=new SpellTimeline();
+        var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
         try
         {
-            using var f=File.OpenRead(path);
-            using var reader=new BinaryReader(f);
+            using var reader=new BinaryReader(f,Encoding.UTF8,true);
             if(Encoding.ASCII.GetString(reader.ReadBytes(8))!=Magic)throw new InvalidDataException("不是 Timeline 回放文件。");
             var len=reader.ReadInt32();
-            if(len is <=0 or >67108864 || f.Length-len-12>MaxBytes)throw new InvalidDataException("记录长度异常。");
+            if(len is <=0 or >67108864 || f.Length-len-12 is <HeaderBytes or >MaxBytes)throw new InvalidDataException("记录长度异常。");
             var meta=JsonSerializer.Deserialize<Info>(reader.ReadBytes(len),SoloProject.Json);
-            if(meta?.Version!=1 || meta.Resources?.Images==null || meta.Resources.Labels==null ||
-               meta.Resources.Sources==null || meta.Frames is <1 or >36000)throw new InvalidDataException("不支持的回放版本。");
+            if(meta?.Version!=1 || meta.Card==null || meta.Options==null || meta.Resources?.Images==null || meta.Resources.Labels==null ||
+               meta.Resources.Sources==null || meta.Frames is <1 or >36000 || meta.Textures==null || meta.Code==null ||
+               meta.Resources.Images.Any(i=>i?.Path==null) || meta.Textures.Values.Any(bytes=>bytes==null))
+                throw new InvalidDataException("不支持的回放版本。");
             meta.Options.Validate();
+            var data=new SpellTimeline(f);
             data.Options=meta.Options;data.Card=meta.Card;data.Resources=meta.Resources;data.EndReason=meta.Resources.Reason;
             foreach(var entry in meta.Textures)data.textures.Add(entry.Key,entry.Value);
             foreach(var entry in meta.Code)data.code.Add(entry.Key,entry.Value);
-            var bytes=new byte[checked((int)(f.Length-f.Position))];
-            f.ReadExactly(bytes);data.Append(bytes);data.stream.Write(bytes);
+            // Index the fixed-size headers without allocating a full recording on the heap.
+            Span<byte> header=stackalloc byte[HeaderBytes];
+            while(f.Position<f.Length)
+            {
+                long pos=f.Position;
+                f.ReadExactly(header);
+                f.Position=pos+data.IndexFrame(header,pos,f.Length-pos,out _);
+            }
             if(data.Count!=meta.Frames)throw new InvalidDataException("记录帧数不匹配。");
             return data;
         }
-        catch { data.Dispose();throw; }
+        catch { f.Dispose();throw; }
     }
 }

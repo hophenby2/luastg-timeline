@@ -2,6 +2,13 @@
 return function(env,codec,enabled)
     local assets={}; local images={}; local files={};local states={}
     local owner=0
+    local used,revision={},0
+    local function use(p)
+        if enabled and not used[p.path] then
+            used[p.path]=true
+            revision=revision+1
+        end
+    end
     local function begin(id) owner=id end
     local function image(name) return assert(assets[name],'未注册贴图 '..tostring(name)) end
     local function texture(key,path) files[key]=path:gsub('\\','/') end
@@ -61,6 +68,7 @@ return function(env,codec,enabled)
     local function cmd(name,mode,ani)
         local p=image(name)
         if p.frames then p=p.frames[1+math.floor((ani or 0)/p.step)%#p.frames] end
+        if not p.text then use(p) end
         local s=states[name]
         local d=codec.draw:add()
         d.owner,d.image,d.mode=owner,p.id,mode
@@ -102,10 +110,10 @@ return function(env,codec,enabled)
     local function describe()
         local list={}
         for i,p in ipairs(images) do
-            list[i]={name=p.name,path=p.path,x=p.x,y=p.y,w=p.w,h=p.h,cx=p.cx,cy=p.cy,
+            list[i]={name=p.name,path=used[p.path] and p.path or '',x=p.x,y=p.y,w=p.w,h=p.h,cx=p.cx,cy=p.cy,
                 scale=p.scale,text=p.text}
         end
         return list
     end
-    return {count=function() return #images end,image=image,begin=begin,describe=describe}
+    return {count=function() return #images+revision end,image=image,use=use,begin=begin,describe=describe}
 end

@@ -1,0 +1,226 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:LuaSTGTimeline.Dialogs"
+        x:Class="LuaSTGTimeline.Dialogs.SpellTimelineWindow"
+        Title="LuaSTG Timeline" Width="1320" Height="880" MinWidth="1060" MinHeight="720" Icon="/packaging/timeline.png"
+        WindowStartupLocation="CenterScreen" RequestedThemeVariant="Dark"
+        Background="#0D1119" Foreground="#E6EBF4">
+  <Window.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="#A6B5CA" />
+    </Style>
+    <Style Selector="TextBlock.section">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="11,5" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="TextBox">
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Padding" Value="8,4" />
+    </Style>
+    <Style Selector="CheckBox">
+      <Setter Property="MinHeight" Value="27" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Padding" Value="5,3" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="14,10,14,12" DragDrop.AllowDrop="True">
+    <Grid ColumnDefinitions="Auto,*,Auto" Margin="1,0,1,10">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="9">
+        <Image Source="/packaging/timeline.png" Width="31" Height="31"/>
+        <TextBlock Text="LuaSTG" VerticalAlignment="Center" FontSize="17" FontWeight="Bold"/>
+        <TextBlock Text="Timeline" VerticalAlignment="Center" FontSize="17" Foreground="#75DAD0" Margin="-5,0,0,0"/>
+        <Border Background="#303947" Width="1" Height="22" Margin="6,0"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,14,0">
+        <TextBlock Name="ProjectTitle" Text="选择 Solo 攻击脚本" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Name="ProjectPath" Text="支持拖入 Lua 源文件或回放" Classes="label" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="7">
+        <Button Name="OpenButton" Content="打开文件" ToolTip.Tip="打开攻击 Lua 或 .lstgtimeline 回放"/>
+        <Button Name="FolderButton" Content="工程目录" />
+        <Button Name="RefreshButton" Content="重新加载" IsEnabled="False"/>
+        <Button Name="ExportButton" Content="保存回放" IsEnabled="False"/>
+      </StackPanel>
+    </Grid>
+    <Grid Grid.Row="1" ColumnDefinitions="*,92,72,72,88,150,138,108" ColumnSpacing="10" Margin="0,0,0,12">
+      <StackPanel Spacing="5">
+        <TextBlock Classes="label" Text="攻击阶段" />
+        <ComboBox Name="CardPicker" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" MaxDropDownHeight="380" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="5">
+        <TextBlock Classes="label" Text="随机种子" />
+        <TextBox Name="SeedBox" Text="12345" />
+      </StackPanel>
+      <StackPanel Grid.Column="2" Spacing="5">
+        <TextBlock Classes="label" Text="自机 X" />
+        <TextBox Name="PlayerX" Text="0" ToolTip.Tip="−184 ~ 184" />
+      </StackPanel>
+      <StackPanel Grid.Column="3" Spacing="5">
+        <TextBlock Classes="label" Text="自机 Y" />
+        <TextBox Name="PlayerY" Text="-176" ToolTip.Tip="−208 ~ 192" />
+      </StackPanel>
+      <StackPanel Grid.Column="4" Spacing="5">
+        <TextBlock Classes="label" Text="最多帧数" />
+        <TextBox Name="FrameLimit" Text="1800" ToolTip.Tip="每秒 60 帧，最多 36000 帧" />
+      </StackPanel>
+      <StackPanel Grid.Column="5" VerticalAlignment="Bottom" Margin="5,0,0,0">
+        <CheckBox Name="CaptureParameters" Content="采样参数" IsChecked="True"
+                  ToolTip.Tip="记录每帧的对象、发射参数、局部变量及闭包" />
+        <CheckBox Name="CaptureLoops" Content="采样帧内循环变量" IsChecked="True"
+                  ToolTip.Tip="逐次记录本帧完成的循环，包括帧末已退出的内层循环。密集弹幕下可关闭以加快采样。" />
+      </StackPanel>
+      <StackPanel Grid.Column="6" VerticalAlignment="Bottom">
+        <CheckBox Name="CaptureDrawing" Content="采集绘制指令" IsChecked="True" ToolTip.Tip="保留原图、背景、Boss 与子弹的绘制指令"/>
+        <CheckBox Name="TextureView" Content="真实贴图" IsChecked="True" ToolTip.Tip="随时切换贴图或逻辑标记"/>
+      </StackPanel>
+      <Button Grid.Column="7" Name="CaptureButton" IsEnabled="False" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+              Content="开始采样" Background="#286BD9" Foreground="White" FontWeight="SemiBold" />
+    </Grid>
+    <Grid Grid.Row="2" ColumnDefinitions="*,291,Auto" ColumnSpacing="10">
+      <Border Background="#080E19" CornerRadius="10" ClipToBounds="True">
+        <Grid RowDefinitions="Auto,*,Auto" Margin="12,8,12,8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Name="ViewTitle" Text="场地预览" VerticalAlignment="Center" Classes="section" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+              <Button Name="PlaceButton" Content="设置起点" ToolTip.Tip="也可按住 Shift 点击画布" />
+              <Button Name="ResetView" Content="复位视图" />
+            </StackPanel>
+          </Grid>
+          <local:SpellField Grid.Row="1" Name="Field" Focusable="True" ClipToBounds="True" />
+          <Border Grid.Row="1" Name="Welcome" Background="#F0141F2F" CornerRadius="12" BorderThickness="1" BorderBrush="#394D60" Padding="24,19" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="375">
+            <StackPanel Spacing="10">
+              <TextBlock Text="加载攻击脚本" HorizontalAlignment="Center" FontSize="19" FontWeight="SemiBold"/>
+              <TextBlock Text="拖入 steam.lua，或打开含有 mod/GAME/solo 的 Boss Rush HD 源码目录。" TextWrapping="Wrap" TextAlignment="Center" Foreground="#C0CDDC"/>
+              <Button Name="StartOpen" Content="选择文件…" HorizontalAlignment="Center" Background="#286BD9" Foreground="White"/>
+              <TextBlock Classes="label" Text="只采样可信工程。打开回放不会执行脚本。" TextWrapping="Wrap" HorizontalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+          <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,3,0,0">
+            <TextBlock Classes="label" Text="点选对象   ·   滚轮缩放   ·   拖动平移" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Name="PointerText" Classes="label" Text="X —    Y —" />
+          </Grid>
+        </Grid>
+      </Border>
+      <Border Grid.Column="1" Background="#171F2C" CornerRadius="10" Padding="11,12">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*,Auto">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="section" Text="当前帧" />
+            <TextBlock Grid.Column="1" Name="CountText" Classes="label" VerticalAlignment="Center" />
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" Margin="0,8,0,8">
+            <CheckBox Name="ShowBullets" Content="弹幕" IsChecked="True" Foreground="#69DEFC" />
+            <CheckBox Grid.Column="1" Name="ShowObjects" Content="背景" IsChecked="True" Foreground="#FFBE69" />
+            <CheckBox Grid.Row="1" Name="ShowBoss" Content="Boss" IsChecked="True" Foreground="#FF84AC" />
+            <CheckBox Grid.Row="1" Grid.Column="1" Name="ShowPlayer" Content="自机" IsChecked="True" Foreground="#76F1B7" />
+            <CheckBox Grid.Row="2" Name="ShowLasers" IsVisible="False" Content="激光" IsChecked="True" Foreground="#BD9AFF" />
+            <CheckBox Grid.Row="2" Grid.Column="1" Name="ShowOther" IsVisible="False" Content="其他" IsChecked="False" Foreground="#B5C1D5" />
+          </Grid>
+          <Border Grid.Row="2" Background="#101824" CornerRadius="6" Padding="10,8">
+            <StackPanel Spacing="4">
+              <TextBlock Name="PickedName" FontWeight="SemiBold" Text="对象检查" TextTrimming="CharacterEllipsis" />
+              <TextBlock Name="PickedPosition" Text="在画布或下方列表中选择对象" FontSize="13" />
+              <TextBlock Name="PickedMotion" Classes="label" />
+              <TextBlock Name="PickedInfo" Classes="label" TextTrimming="CharacterEllipsis" />
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <Button Name="SourceButton" Content="查看源码" IsEnabled="False" FontSize="12" MinHeight="25" Padding="7,2" Foreground="#82D9FC"/>
+                <Button Name="ParentButton" Content="父对象" IsEnabled="False" FontSize="12" MinHeight="25" Padding="7,2"/>
+                <Button Name="BornButton" Content="出生帧" IsEnabled="False" FontSize="12" MinHeight="25" Padding="7,2"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,7,0,6">
+            <CheckBox Name="TraceBox" Content="显示选中轨迹" IsChecked="True" />
+            <CheckBox Name="SizesBox" Grid.Column="1" Content="判定框" />
+          </Grid>
+          <TextBox Grid.Row="4" Name="ObjectFilter" Watermark="按类型、类名或 #编号筛选" />
+          <Grid Grid.Row="5" ColumnDefinitions="*,62,62" Margin="6,7,8,3">
+            <TextBlock Classes="label" Text="对象" />
+            <TextBlock Classes="label" Grid.Column="1" HorizontalAlignment="Right" Text="X" />
+            <TextBlock Classes="label" Grid.Column="2" HorizontalAlignment="Right" Text="Y" />
+          </Grid>
+          <ListBox Grid.Row="6" Name="ObjectList" Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Grid ColumnDefinitions="*,62,62" Margin="0,0,2,0">
+                  <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}" />
+                  <TextBlock Grid.Column="1" Text="{Binding X}" HorizontalAlignment="Right" />
+                  <TextBlock Grid.Column="2" Text="{Binding Y}" HorizontalAlignment="Right" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Grid.Row="7" Name="ListHint" Classes="label" Margin="0,4,0,0" />
+        </Grid>
+      </Border>
+      <Border Grid.Column="2" Name="Inspector" Width="342" Background="#171F2C" CornerRadius="10" Padding="11,12">
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Classes="section" Text="对象参数" />
+            <TextBlock Grid.Column="1" Name="ParameterFrame" Classes="label" VerticalAlignment="Center" />
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,10">
+            <TextBox Name="ParameterFilter" Watermark="筛选变量名或值" />
+            <Button Name="FoldParameters" Grid.Column="1" Content="收起" Padding="9,3" />
+          </Grid>
+          <ListBox Grid.Row="2" Name="ParameterList" Background="#101824" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Border Background="{Binding Background}" Margin="-4,-2" Padding="5,3">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="{Binding Indent}"
+                        ToolTip.Tip="{Binding Description}">
+                    <TextBlock Text="{Binding Label}" Foreground="{Binding Color}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="{Binding Value}" MaxWidth="146" TextTrimming="CharacterEllipsis"
+                               Foreground="#9CDFCF" FontFamily="Menlo, PingFang SC" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Name="ParameterHint" Grid.Row="2" Text="点选画布或列表中的对象查看参数" Classes="label"
+                     Margin="14,22" TextWrapping="Wrap" HorizontalAlignment="Center" IsHitTestVisible="False" />
+          <TextBlock Name="CopyHint" Grid.Row="3" Classes="label" Margin="0,7,0,0" Text="点击展开层级   ·   ⌘C 复制选中行" />
+        </Grid>
+      </Border>
+    </Grid>
+    <Grid Grid.Row="3" RowDefinitions="Auto,32,Auto,Auto" Margin="0,10,0,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Name="StateText" Classes="label" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" Name="TimeText" Text="0 / 0 帧   ·   0.00 s" FontWeight="SemiBold" />
+      </Grid>
+      <local:BulletDensity Grid.Row="1" Name="Density" Margin="8,4,8,0" ToolTip.Tip="每帧的弹幕和激光数量，可直接拖动" />
+      <Slider Grid.Row="2" Name="Scrubber" Minimum="1" Maximum="1" Value="1" TickFrequency="1"
+              IsSnapToTickEnabled="True" SmallChange="1" LargeChange="60" IsEnabled="False" Height="26" />
+      <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto" Margin="0,3,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="6" Name="Transport" IsEnabled="False">
+          <Button Name="Rewind" Content="首帧" />
+          <Button Name="Previous" Content="上一帧" ToolTip.Tip="←" />
+          <Button Name="Play" Content="播放" Width="72" Background="#286BD9" Foreground="White" ToolTip.Tip="空格" />
+          <Button Name="Next" Content="下一帧" ToolTip.Tip="→" />
+          <ComboBox Name="Speed" Width="88" SelectedIndex="2">
+            <ComboBoxItem Content="0.25×" /><ComboBoxItem Content="0.5×" />
+            <ComboBoxItem Content="1×" /><ComboBoxItem Content="2×" />
+          </ComboBox>
+        </StackPanel>
+        <TextBlock Grid.Column="1" Classes="label" HorizontalAlignment="Center" VerticalAlignment="Center" Name="ClockLabel" Text="← → 逐帧    空格 播放" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" Name="JumpPanel" IsEnabled="False">
+          <TextBox Name="JumpBox" Width="78" Watermark="帧号" />
+          <Button Name="Jump" Content="跳转" />
+        </StackPanel>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>

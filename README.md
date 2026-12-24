@@ -1,0 +1,80 @@
+# LuaSTG Timeline
+
+独立的 LuaSTG 弹幕采样和回放工具。选择一个攻击阶段，固定随机种子和自机位置，拖动时间轴查看每帧的弹幕、绘制结果和 Lua 变量。无需启动编辑器或游戏主程序。
+
+[macOS 15+ · Apple Silicon](https://github.com/hophenby2/luastg-timeline/releases/latest/download/LuaSTG-Timeline-osx-arm64.zip) · [Windows x64](https://github.com/hophenby2/luastg-timeline/releases/latest/download/LuaSTG-Timeline-win-x64.zip) · [版本说明和 SHA-256](https://github.com/hophenby2/luastg-timeline/releases/latest)
+
+两个包均包含 .NET、Avalonia、渲染库和对应平台的 LuaJIT。macOS 解压后打开 `LuaSTG Timeline.app`，本地签名版未经过 Apple 公证。Windows 请解压整个目录后运行 `LuaSTGTimeline.exe`，保留旁边的 DLL 和 `Runtime`。Windows 包的采样和离线回放在 CrossOver 下验证，尚未在 Windows 真机验证桌面界面。
+
+## 第一次采样
+
+当前版本适配 **Boss Rush HD 的 Solo 工程结构**，需要自己的工程及资源。可以直接打开已有的 `.lstgtimeline` 回放，离线查看无需原工程。
+
+1. 将工程中的 `mod/GAME/solo/journeys/steam.lua` 拖进窗口，就能从该 Boss 的阶段中选一张。打开 `mod/GAME/solo.lua` 或点击「工程目录」选择根目录，可浏览全部阶段。
+2. 设置种子、自机坐标和帧数。按住 Shift 点击场地也能设置自机位置。选择阶段时会自动填入该阶段的时长。
+3. 点击「开始采样」。采样中可以拖动下方密度图或滑块。停止采样保留已收到的帧。
+4. 在场地或对象列表里点选一颗子弹。右侧展示来源行、位置、逐帧位移、角度、判定范围和参数。点击「出生帧」查看第一次出现的位置，点父对象追溯发射者，点文件名查看采样时的源码。对象筛选支持名称和 `#编号`。
+5. 例如选择 `921709`，跳到第 76 帧。在列车下方点选火星，查看创建参数。选中母弹后展开帧内循环，可检查该次发射的循环下标和局部变量。
+6. 编辑脚本后可重新采样。改过目录或时长时先点「重新加载」。切换工程、重新加载或重新采样前，请先保存需要保留的回放。
+
+### 采样选项
+
+| 选项 | 作用 |
+| --- | --- |
+| 采样参数 | 记录对象属性、发射参数、攻击函数局部变量和闭包。可展开 `self.solo_shot`、`self.solo_state` 和下属对象。 |
+| 采样帧内循环变量 | 在攻击脚本的循环内记录迭代快照，保留帧末已离开作用域的变量。可独立开关。 |
+| 采集绘制指令 | 记录项目的绘制调用，按实际使用收集图集。关闭可减少采样开销和文件体积。 |
+| 真实贴图 | 在已有绘制记录和几何标记间切换，无需重新采样。可以同时显示判定框和运动轨迹。 |
+
+前三项默认开启。深层、循环引用或很大的 Lua 表会以对象编号、引用或截断提示表示。轨迹和 ΔX / ΔY 按相邻帧实际位置计算。Solo 的手动位移可能对应零值的引擎 `self.vx` 和 `self.vy`。
+
+### 操作
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 播放或暂停、前后逐帧、首尾帧 | 空格、← / →、Home / End |
+| 缩放、平移 | 滚轮、拖动画布 |
+| 打开、保存回放、重新加载 | ⌘O / S / R，Windows 使用 Ctrl |
+| 复制选中参数、关闭源码 | ⌘C 或 Ctrl+C、Esc |
+
+## 支持范围和数据
+
+- 采样使用原工程的 `solo.lua`、`solo/catalog.lua`、`patterns.lua`、攻击模块和对应美术模块。需要工程内的 `THlib/bullet`、`THlib/misc` 和自机图集等资源。单独复制一个攻击文件无法还原工程。游戏脚本、图片和回放未随软件分发。
+- 每次只运行所选阶段。60 Hz，从入场结束的 `card.init` 开始，第一帧记为 1。当前 Solo 版本的非符和符卡分别预备 30 和 60 帧，发射时钟从 0 开始。自机固定作为瞄准目标，不执行射击、受击、实战消弹、血量结算或音频。固定种子仅影响使用随机数的逻辑。
+- 运行实际攻击、位置更新和 Solo 绘制代码。用 Skia 重放精灵、动画、色调、混合及几何图形。背景、Boss 的程序绘图沿用项目绘制指令，文字使用系统字体。引擎特效和整体画面会有差异。暂不支持任意 LuaSTG 模组、编辑器工程文件或完整引擎 API。
+- **只打开可信工程**。读取目录和采样会在子进程里执行项目 Lua。程序限制了暴露的接口，但没有提供安全沙箱。探针写入临时副本，不改工程，不打包 mod。采样最多 36,000 帧，帧数据上限 384 MiB，单次工作进程超时 180 秒。临时文件会在正常关闭或切换时释放。
+- 「保存回放」会将帧数据、相关 Lua 源码快照和使用的图集写入单个文件。**分享回放会同时分享这些内容**。读取回放不会执行脚本。跨平台比较同一次采样可以直接传递回放文件。
+
+## 从源码构建
+
+使用 .NET 8 或更高版本 SDK，开发机使用 SDK 10。首次还原需要访问 NuGet。支持 `osx-arm64` 和 `win-x64`，各自的 LuaJIT 和许可证位于 `runtimes`。
+
+```sh
+dotnet run -c Release -- "/path/to/project/mod/GAME/solo/journeys/steam.lua"
+# macOS 上构建两个自包含包，产物在 artifacts/
+bash packaging/build.sh
+# 只构建一个平台
+bash packaging/build.sh macos
+bash packaging/build.sh windows
+```
+
+Windows 上也可以使用 PowerShell 运行 `./packaging/build.ps1`。
+
+### 无界面校验
+
+```sh
+dotnet run -c Release -- --check "/path/to/project/mod/GAME/solo/journeys/steam.lua" \
+  --id 921709 --seed 817 --x 0 --y -176 --frames 270 --inspect 76 --output ./artifacts/test
+dotnet run -c Release -- --check ./artifacts/test/921709.lstgtimeline
+```
+
+省略 `--id` 遍历输入文件或工程中的阶段。默认上限 240 帧，`--frames 36000` 按各阶段时长截断。可用 `--no-params`、`--no-loops`、`--no-art` 独立关闭记录。指定输出目录会保存回放、在开启绘制时生成指定帧的 PNG，并重新读取核对数据。校验回放会遍历所有帧。输出中的 hash 是对象行的摘要，浮点表示可能因平台而异。
+
+## 项目结构
+
+- `Services/SoloProject.cs` 识别工程、准备采样副本、管理 LuaJIT 工作进程。
+- `Runtime/` 实现 Solo 运行接口、变量采集、绘制记录和逐块输出。
+- `Services/SpellTimeline.cs` 管理帧索引、按需解压、保存及离线读取。
+- `Dialogs/` 提供桌面界面、Skia 画布、对象跟踪和参数检查。
+
+本项目使用 [MIT 许可证](LICENSE)。部分界面和采样代码源自 [LuaSTG Editor Ava Timeline](https://github.com/hophenby2/luastg-editor-ava-timeline)。依赖说明见 [THIRD-PARTY.md](THIRD-PARTY.md)。

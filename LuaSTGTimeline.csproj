@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <RollForward>Major</RollForward>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>0.1.0</Version>
+    <DebugType>none</DebugType>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <ApplicationIcon>packaging/timeline.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.22"/>
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22"/>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4"/>
+    <Content Include="Runtime/*.lua;LICENSE;README.md" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="runtimes/$(RuntimeIdentifier)/*" Link="Runtime/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="THIRD-PARTY.md" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="$(NuGetPackageRoot)/skiasharp/2.88.9/*.txt" Link="Notices/SkiaSharp/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="$(NuGetPackageRoot)/harfbuzzsharp.nativeassets.macos/8.3.1.1/*.txt" Condition="'$(RuntimeIdentifier)' == 'osx-arm64'" Link="Notices/HarfBuzzSharp/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="$(NuGetPackageRoot)/harfbuzzsharp.nativeassets.win32/8.3.1.1/*.txt" Condition="'$(RuntimeIdentifier)' == 'win-x64'" Link="Notices/HarfBuzzSharp/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="$(NuGetPackageRoot)/newtonsoft.json/13.0.4/LICENSE.md" Link="Notices/NewtonsoftJson/LICENSE.md" CopyToOutputDirectory="PreserveNewest"/>
+    <AvaloniaResource Include="packaging/timeline.png" />
+  </ItemGroup>
+  <Target Name="RuntimeNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <RuntimeFiles Include="@(RuntimePackAsset)" Condition="'%(RuntimePackAsset.NuGetPackageId)' == 'Microsoft.NETCore.App.Runtime.$(RuntimeIdentifier)'" />
+      <Notice Include="@(RuntimeFiles->'$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/%(NuGetPackageVersion)/LICENSE.TXT')" />
+      <Notice Include="@(RuntimeFiles->'$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/%(NuGetPackageVersion)/THIRD-PARTY-NOTICES.TXT')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Notice->Distinct())" DestinationFolder="$(PublishDir)Notices/dotnet/" />
+  </Target>
+</Project>
