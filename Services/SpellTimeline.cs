@@ -1,0 +1,259 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.IO.Compression;
+using System.Text.Json;
+using System.Globalization;
+using System.Text;
+
+namespace LuaSTGTimeline.Services;
+
+public sealed record SpellCaptureOptions(int Seed, double X, double Y, int Frames,
+    bool SampleParameters = true, bool SampleLoopVariables = true, bool CaptureDrawing = true)
+{
+    public void Validate()
+    {
+        if (Seed < 0 || !double.IsFinite(X) || !double.IsFinite(Y) || X < -184 || X > 184 || Y < -208 || Y > 192
+            || Frames < 1 || Frames > 36000)
+            throw new ArgumentException("种子应为非负整数，X 范围为 −184 到 184，Y 范围为 −208 到 192，帧数范围为 1 到 36000。");
+    }
+}
+
+internal sealed class SpellTimeline : IDisposable
+{
+    internal enum Kind : byte { Other, Player, Boss, Bullet, Laser, Object, Enemy, Item, Shot }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    internal readonly struct Sample
+    {
+        public readonly int Id;
+        public readonly float X, Y, Vx, Vy, A, B, Rotation;
+        public readonly int Timer;
+        public readonly ushort NameId;
+        public readonly byte Group;
+        public readonly Kind Type;
+        public readonly byte Color, Flags;
+        public readonly ushort Image;
+        public readonly int Parent, Born, Line;
+        public readonly ushort Source, Reserved;
+        public bool StraightLaser => (Flags & 8) != 0;
+        public bool BentLaser => (Flags & 16) != 0;
+        public bool Visible => (Flags & 4) == 0;
+        public bool Collides => (Flags & 1) != 0;
+        public bool IsRectangle => (Flags & 2) != 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public readonly struct LaserPoint
+    {
+        public readonly float Id, X, Y, Width;
+    }
+    [StructLayout(LayoutKind.Sequential, Pack=1)]
+    public readonly struct Paint
+    {
+        public readonly int Owner;
+        public readonly uint Color;
+        public readonly ushort Image;
+        public readonly byte Mode,Blend;
+        public readonly float X1,Y1,X2,Y2,X3,Y3,X4,Y4;
+    }
+    public record Sprite(string Name,string Path,int X,int Y,int W,int H,float Cx,float Cy,float Scale,string Text);
+    public record Manifest(string[] Labels,Sprite[] Images,string[] Sources,string Reason);
+    private record Info(int Version, Phase Card, SpellCaptureOptions Options, Manifest Resources,
+        Dictionary<string,string> Code,Dictionary<string,byte[]> Textures,int Frames);
+    private readonly record struct Entry(long Offset,int Count,int Bullets,int Draws,int Packed,int Raw,int Size);
+    private readonly List<Entry> index=new();
+    private readonly FileStream stream;
+    private const int RowBytes=60,HeaderBytes=32,MaxBytes=384*1024*1024;
+    private const string Magic="LSTGTL01";
+    private int parameterFrame=-1;
+    private SpellParameters parameters;
+    private readonly Dictionary<string,string> code=new();
+    private readonly Dictionary<string,byte[]> textures=new();
+    public Manifest Resources { get; private set; }
+    public Phase Card { get; private set; }
+    public SpellCaptureOptions Options { get; private set; }
+    public int Count=>index.Count;
+    public long Bytes=>stream.Length;
+    public int Bullets(int frame)=>index[frame].Bullets;
+    public string ClassName(Sample item)=>Resources.Labels.ElementAtOrDefault(item.NameId-1)??"";
+    public string Source(Sample item)=>Resources.Sources.ElementAtOrDefault(item.Source-1)??"";
+    public string SourceCode(Sample item)=>code.GetValueOrDefault(Source(item));
+    public string EndReason { get; private set; }
+    public IReadOnlyDictionary<string,byte[]> Textures=>textures;
+
+    public SpellTimeline()
+    {
+        stream=new FileStream(Path.Combine(Path.GetTempPath(),$"lstgtimeline-{Guid.NewGuid():N}.frames"),
+            FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,65536,FileOptions.DeleteOnClose);
+    }
+    public void Dispose()=>stream.Dispose();
+    public SpellParameters Parameters(int frame)
+    {
+        if (frame==parameterFrame) return parameters;
+        var e=index[frame];
+        if (e.Packed==0) return null;
+        stream.Position=e.Offset+e.Count*RowBytes;
+        parameters=new SpellParameters(stream,e.Packed,e.Raw);
+        parameterFrame=frame;
+        return parameters;
+    }
+    public Sample[] Read(int frame)
+    {
+        var e=index[frame];
+        stream.Position=e.Offset;
+        var result=new Sample[e.Count];
+        stream.ReadExactly(MemoryMarshal.AsBytes(result.AsSpan()));
+        return result;
+    }
+    public Sample? Find(int frame,int id)
+    {
+        var e=index[frame];
+        stream.Position=e.Offset;
+        var pool=System.Buffers.ArrayPool<Sample>.Shared;
+        var rows=pool.Rent(e.Count);
+        try
+        {
+            var visible=rows.AsSpan(0,e.Count);
+            stream.ReadExactly(MemoryMarshal.AsBytes(visible));
+            foreach(ref readonly var o in visible) if(o.Id==id)return o;
+            return null;
+        }
+        finally { pool.Return(rows); }
+    }
+    public Paint[] Drawing(int frame)
+    {
+        var e=index[frame];
+        if (e.Draws==0)return [];
+        stream.Position=e.Offset+e.Count*RowBytes+e.Packed;
+        var bytes=new byte[e.Size];
+        stream.ReadExactly(bytes);
+        var result=new Paint[e.Draws];
+        using var zip=new ZLibStream(new MemoryStream(bytes),CompressionMode.Decompress);
+        zip.ReadExactly(MemoryMarshal.AsBytes(result.AsSpan()));
+        return result;
+    }
+
+    private void Append(ReadOnlySpan<byte> bytes,Action<int> load=null)
+    {
+        if(stream.Length+bytes.Length>MaxBytes) throw new InvalidDataException("回放超出 384 MiB。");
+        var blockStart=stream.Length;
+        long pos=blockStart;
+        int previous=index.Count;
+        int revision=0;
+        try
+        {
+            while (!bytes.IsEmpty)
+            {
+                if(bytes.Length<HeaderBytes)throw new InvalidDataException("帧头不完整。");
+                var h=MemoryMarshal.Cast<byte,int>(bytes[..HeaderBytes]);
+                if (h[0]!=Count+1 || h[0]>Options.Frames || h[1] is <1 or >65536 || h[2]<0 || h[2]>h[1]
+                    || h[3] is <0 or >131072 || h[4] is <0 or >67108864 || h[5] is <0 or >67108864
+                    || h[6] is <0 or >16777216 || h[7]<1) throw new InvalidDataException("无效的采样帧头。");
+                int n=HeaderBytes+h[1]*RowBytes+h[4]+h[6];
+                if(bytes.Length<n)throw new InvalidDataException("帧数据不完整。");
+                revision=h[7];
+                index.Add(new(pos+HeaderBytes,h[1],h[2],h[3],h[4],h[5],h[6]));
+                pos+=n;bytes=bytes[n..];
+            }
+            load?.Invoke(revision);
+        }
+        catch { index.RemoveRange(previous,index.Count-previous);throw; }
+    }
+    private void CollectAssets(string root)
+    {
+        if(!Options.CaptureDrawing)return;
+        foreach(var path in Resources.Images.Where(i=>i.Text==null).Select(i=>i.Path).Distinct())
+        {
+            if(textures.ContainsKey(path))continue;
+            var f=SoloProject.Local(root,path);
+            if(!File.Exists(f))continue;
+            if(new FileInfo(f).Length>16*1024*1024)throw new InvalidDataException("纹理过大 "+path);
+            textures.Add(path,File.ReadAllBytes(f));
+        }
+    }
+    public async Task CaptureAsync(SoloProject project, Phase card,SpellCaptureOptions options,Action progress,CancellationToken cancel)
+    {
+        options.Validate();
+        Options=options;Card=card;
+        using var worker=new Worker();
+        await Task.Run(()=>project.Prepare(worker,card,options,code),cancel);
+        int revision=0,chunk=0;
+        void Load(int number)
+        {
+            if (number==revision)return;
+            var bytes=File.ReadAllBytes(worker.PathOf("meta"+number));
+            Resources=JsonSerializer.Deserialize<Manifest>(bytes,SoloProject.Json);
+            revision=number;
+            CollectAssets(project.Root);
+        }
+        void Receive()
+        {
+            bool changed=false;
+            while(File.Exists(worker.PathOf("block"+chunk)))
+            {
+                cancel.ThrowIfCancellationRequested();
+                var f=worker.PathOf("block"+chunk);
+                var block=File.ReadAllBytes(f);
+                Append(block,Load);
+                stream.Position=stream.Length;
+                stream.Write(block);File.Delete(f);chunk++;changed=true;
+            }
+            if (changed)progress();
+        }
+        string F(double value)=>value.ToString(CultureInfo.InvariantCulture);
+        await worker.Run(["record",F(card.Id),F(options.Frames),F(options.Seed),F(options.X),F(options.Y),
+            options.SampleParameters?"1":"0",options.SampleLoopVariables?"1":"0",options.CaptureDrawing?"1":"0"],Receive,cancel);
+        var final=JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(worker.PathOf("metadata.json")),SoloProject.Json);
+        EndReason=final.Reason;
+        if(Count==0 || EndReason==null)throw new InvalidDataException("未生成有效采样。");
+    }
+    public void Save(string dest)
+    {
+        if(Count==0) throw new InvalidOperationException("没有可保存的帧。");
+        var tmp=dest+"."+Guid.NewGuid().ToString("N")+".part";
+        try
+        {
+            using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))
+            using(var writer=new BinaryWriter(f,Encoding.UTF8,true))
+            {
+                writer.Write(Encoding.ASCII.GetBytes(Magic));
+                var info=new Info(1,Card,Options,Resources with{Reason=EndReason??"partial"},code,textures,Count);
+                var bytes=JsonSerializer.SerializeToUtf8Bytes(info,SoloProject.Json);
+                if(bytes.Length>64*1024*1024)throw new InvalidDataException("回放资源过大。");
+                writer.Write(bytes.Length);writer.Write(bytes);
+                stream.Position=0;stream.CopyTo(f);
+            }
+            File.Move(tmp,dest,true);
+        }
+        finally { File.Delete(tmp); }
+    }
+    public static SpellTimeline Open(string path)
+    {
+        var data=new SpellTimeline();
+        try
+        {
+            using var f=File.OpenRead(path);
+            using var reader=new BinaryReader(f);
+            if(Encoding.ASCII.GetString(reader.ReadBytes(8))!=Magic)throw new InvalidDataException("不是 Timeline 回放文件。");
+            var len=reader.ReadInt32();
+            if(len is <=0 or >67108864 || f.Length-len-12>MaxBytes)throw new InvalidDataException("记录长度异常。");
+            var meta=JsonSerializer.Deserialize<Info>(reader.ReadBytes(len),SoloProject.Json);
+            if(meta?.Version!=1 || meta.Resources?.Images==null || meta.Resources.Labels==null ||
+               meta.Resources.Sources==null || meta.Frames is <1 or >36000)throw new InvalidDataException("不支持的回放版本。");
+            meta.Options.Validate();
+            data.Options=meta.Options;data.Card=meta.Card;data.Resources=meta.Resources;data.EndReason=meta.Resources.Reason;
+            foreach(var entry in meta.Textures)data.textures.Add(entry.Key,entry.Value);
+            foreach(var entry in meta.Code)data.code.Add(entry.Key,entry.Value);
+            var bytes=new byte[checked((int)(f.Length-f.Position))];
+            f.ReadExactly(bytes);data.Append(bytes);data.stream.Write(bytes);
+            if(data.Count!=meta.Frames)throw new InvalidDataException("记录帧数不匹配。");
+            return data;
+        }
+        catch { data.Dispose();throw; }
+    }
+}
