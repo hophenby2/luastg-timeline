@@ -48,6 +48,7 @@
         <TextBlock Name="ProjectPath" Text="支持拖入 Lua 源文件或回放" Classes="label" TextTrimming="CharacterEllipsis"/>
       </StackPanel>
       <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="7">
+        <Button Name="ClearCache" IsEnabled="False" Content="清空缓存" ToolTip.Tip="释放本次运行中所有工程的临时采样，不影响已保存的回放。"/>
         <Button Name="OpenButton" Content="打开文件" ToolTip.Tip="打开攻击 Lua 或 .lstgtimeline 回放"/>
         <Button Name="FolderButton" Content="工程目录" />
         <Button Name="RefreshButton" Content="重新加载" IsEnabled="False"/>
@@ -56,8 +57,20 @@
     </Grid>
     <Grid Grid.Row="1" ColumnDefinitions="*,92,72,72,88,150,138,108" ColumnSpacing="10" Margin="0,0,0,12">
       <StackPanel Spacing="5">
-        <TextBlock Classes="label" Text="攻击阶段" />
-        <ComboBox Name="CardPicker" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" MaxDropDownHeight="380" />
+        <Grid ColumnDefinitions="Auto,*">
+          <TextBlock Classes="label" Text="攻击阶段" />
+          <TextBlock Grid.Column="1" Name="CacheStatus" Classes="label" Foreground="#75DAD0" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+        </Grid>
+        <ComboBox Name="CardPicker" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" MaxDropDownHeight="380">
+          <ComboBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Status}" Foreground="#75DAD0" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
       </StackPanel>
       <StackPanel Grid.Column="1" Spacing="5">
         <TextBlock Classes="label" Text="随机种子" />
@@ -73,7 +86,7 @@
       </StackPanel>
       <StackPanel Grid.Column="4" Spacing="5">
         <TextBlock Classes="label" Text="最多帧数" />
-        <TextBox Name="FrameLimit" Text="1800" ToolTip.Tip="每秒 60 帧，最多 36000 帧" />
+        <TextBox Name="FrameLimit" Text="1800" ToolTip.Tip="每秒 60 帧。批量默认按各阶段时长，修改后作为统一上限，最多 36000 帧。" />
       </StackPanel>
       <StackPanel Grid.Column="5" VerticalAlignment="Bottom" Margin="5,0,0,0">
         <CheckBox Name="CaptureParameters" Content="采样参数" IsChecked="True"
@@ -85,8 +98,13 @@
         <CheckBox Name="CaptureDrawing" Content="采集绘制指令" IsChecked="True" ToolTip.Tip="保留原图、背景、Boss 与子弹的绘制指令"/>
         <CheckBox Name="TextureView" Content="真实贴图" IsChecked="True" ToolTip.Tip="随时切换贴图或逻辑标记"/>
       </StackPanel>
-      <Button Grid.Column="7" Name="CaptureButton" IsEnabled="False" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
-              Content="开始采样" Background="#286BD9" Foreground="White" FontWeight="SemiBold" />
+      <StackPanel Grid.Column="7" Spacing="4" VerticalAlignment="Bottom">
+        <Button Name="BatchButton" IsEnabled="False" HorizontalAlignment="Stretch" MinHeight="28" Padding="4,3"
+                Content="一键采样全部" Background="#17635F" Foreground="White" FontWeight="SemiBold"
+                ToolTip.Tip="按列表顺序采样，跳过参数一致的已完成阶段。再次点击可停止。"/>
+        <Button Name="CaptureButton" IsEnabled="False" HorizontalAlignment="Stretch" MinHeight="28" Padding="4,3"
+                Content="开始采样" Background="#286BD9" Foreground="White" FontWeight="SemiBold" />
+      </StackPanel>
     </Grid>
     <Grid Grid.Row="2" ColumnDefinitions="*,291,Auto" ColumnSpacing="10">
       <Border Background="#080E19" CornerRadius="10" ClipToBounds="True">

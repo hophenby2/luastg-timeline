@@ -18,8 +18,14 @@ public partial class SpellTimelineWindow
         StartOpen.IsEnabled=OpenButton.IsEnabled=FolderButton.IsEnabled=idle;
         RefreshButton.IsEnabled=idle && project!=null;
         ExportButton.IsEnabled=idle && data?.Count>0;
-        CaptureButton.IsEnabled=!loading && !replay && project!=null;
-        foreach(var c in new Control[]{CardPicker,SeedBox,PlayerX,PlayerY,FrameLimit,PlaceButton,CaptureDrawing,CaptureLoops,CaptureParameters})
+        bool ready=!loading && !replay && project!=null;
+        CaptureButton.IsEnabled=ready && !batch;
+        BatchButton.IsEnabled=ready && (idle || batch);
+        BatchButton.Content=batch?"停止批量采样":"一键采样全部";
+        CaptureButton.Content=replay?"回放模式":!batch && cancel!=null?"停止采样":data?.Count>0?"重新采样":"开始采样";
+        ClearCache.IsEnabled=idle && session.Count>0;
+        CardPicker.IsEnabled=ready && (idle || batch);
+        foreach(var c in new Control[]{SeedBox,PlayerX,PlayerY,FrameLimit,PlaceButton,CaptureDrawing,CaptureLoops,CaptureParameters})
             c.IsEnabled=idle && !replay;
     }
     private async Task Browse(bool folder)
@@ -55,12 +61,14 @@ public partial class SpellTimelineWindow
             }
             catch { atlas?.Release();recording?.Dispose();throw; }
             bool leavingReplay=replay && !readOnly;
+            LeavePhase();
+            if(replay)data?.Dispose();
             replay=readOnly;project=next;
             Field.ClearArt();Field.Atlas=atlas;Field.ResetCamera();
-            data?.Dispose();data=recording;
+            data=recording;
             spells=readOnly?[recording.Card]:next.Phases;
-            labels=spells.Select(c=>$"{c.Id}   {c.Name}").ToArray();
-            CardPicker.ItemsSource=spells;
+            choices=spells.Select(c=>new PhaseChoice(c)).ToArray();
+            CardPicker.ItemsSource=choices;
             CardPicker.SelectedIndex=Math.Clamp(preferred,0,spells.Length-1);
             Welcome.IsVisible=false;
             frame=selected=0;dirty=navigated=false;
@@ -85,14 +93,16 @@ public partial class SpellTimelineWindow
                 TextureView.IsEnabled=o.CaptureDrawing;
                 CaptureParameters.IsChecked=o.SampleParameters;CaptureLoops.IsChecked=o.SampleLoopVariables;
                 Inspector.IsVisible=o.SampleParameters||o.SampleLoopVariables;
-                ViewTitle.Text=labels[0];selected=2;ShowFrame(Math.Min(recording.Count,recording.Card.Delay+61));
+                CacheStatus.Text="";
+                ViewTitle.Text=choices[0].Label;selected=2;ShowFrame(Math.Min(recording.Count,recording.Card.Delay+61));
                 message=$"离线回放   ·   种子 {o.Seed}   ·   起点 ({o.X}, {o.Y})   ·   {recording.Bytes/1048576.0:F1} MiB";
                 UpdateMessage();
             }
             else
             {
                 if(leavingReplay) CaptureParameters.IsChecked=CaptureLoops.IsChecked=CaptureDrawing.IsChecked=TextureView.IsChecked=true;
-                SuggestDuration();message="";ParametersChanged();RefreshField();
+                RefreshCacheStatus();
+                SelectPhase();
             }
         }
         catch(OperationCanceledException) when(closed){}

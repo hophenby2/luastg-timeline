@@ -29,14 +29,13 @@ public partial class SpellTimelineWindow : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly Stopwatch clock = new();
     private readonly CheckBox[] toggles;
-    private string[] labels=[];
-    private int anchor, frame, selected, capturedCard;
+    private PhaseChoice[] choices=[];
+    private int anchor, frame, selected;
     private bool syncing, closed, dirty, navigated;
     private SpellTimeline data;
     private CancellationTokenSource cancel;
     private Sample[] samples = Array.Empty<Sample>();
     private string message = "";
-    private SpellCaptureOptions capturedOptions;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private sealed record Row(Sample Item, string Title)
@@ -65,8 +64,11 @@ public partial class SpellTimelineWindow : Window
         });
         TextureView.IsCheckedChanged+=(_,_)=>{Field.Sprites=TextureView.IsChecked==true;Field.InvalidateVisual();};
         CaptureDrawing.IsCheckedChanged+=(_,_)=>ParametersChanged();
-        CardPicker.SelectionChanged += (_, _) => { SuggestDuration(); ParametersChanged(); };
-        SuggestDuration();
+        CardPicker.SelectionChanged += (_, _) =>
+        {
+            if (!loading && !replay && project!=null && CardPicker.SelectedIndex>=0)
+                SelectPhase();
+        };
         toggles = new[] { ShowBullets, ShowObjects, ShowBoss, ShowPlayer, ShowLasers, ShowOther };
         foreach (var box in toggles.Append(SizesBox).Append(TraceBox))
             box.IsCheckedChanged += (_, _) => RefreshField();
@@ -76,7 +78,9 @@ public partial class SpellTimelineWindow : Window
             box.IsCheckedChanged += (_, _) => ParametersChanged();
         SetupInspector();
         if (OperatingSystem.IsWindows()) CopyHint.Text = "点击展开层级   ·   Ctrl+C 复制选中行";
-        CaptureButton.Click += async (_, _) => await StartOrStop();
+        CaptureButton.Click += async (_, _) => await StartOrStop(false);
+        BatchButton.Click += async (_, _) => await StartOrStop(true);
+        ClearCache.Click += async (_, _) => await ClearSession();
         Play.Click += (_, _) => TogglePlay();
         Previous.Click += (_, _) => Seek(frame - 1);
         Next.Click += (_, _) => Seek(frame + 1);
@@ -90,7 +94,7 @@ public partial class SpellTimelineWindow : Window
         timer.Tick += (_, _) =>
         {
             int next = anchor + (int)(clock.Elapsed.TotalSeconds * 60 * Rates[Math.Max(0, Speed.SelectedIndex)]);
-            if (next >= data.Count) { if (cancel == null) Pause(); else { anchor = data.Count; clock.Restart(); } }
+            if (next >= data.Count) { if (!session.IsRunning(displayed)) Pause(); else { anchor = data.Count; clock.Restart(); } }
             ShowFrame(next);
         };
         AddHandler(KeyDownEvent, HandleKeys, RoutingStrategies.Tunnel);
@@ -111,23 +115,21 @@ public partial class SpellTimelineWindow : Window
             if (syncing || ObjectList.SelectedItem is not Row item) return;
             navigated = true; Pause(); selected = item.Item.Id; RefreshSelection(false);
         };
+        Closing += (_, e) =>
+        {
+            if(cancel==null)return;
+            e.Cancel=true;
+            closePending=true;
+            Pause();
+            cancel.Cancel();
+        };
         Closed += (_, _) =>
         {
             closed = true; timer.Stop(); lifetime.Cancel(); Field.ClearArt();
-            if (cancel != null) cancel.Cancel();
-            else data?.Dispose();
+            if(replay)data?.Dispose();
+            session.Dispose();
         };
         ParametersChanged();
-    }
-
-    private void SuggestDuration()
-    {
-        if (CardPicker.SelectedIndex < 0) return;
-        if (CardPicker.SelectedIndex>=spells.Length) return;
-        var card = spells[CardPicker.SelectedIndex];
-        FrameLimit.Text = card.Duration.ToString(Inv);
-        FrameLimit.Watermark = card.Duration.ToString(Inv);
-        if (!replay && data==null) ViewTitle.Text = card.Title+"    ·    "+card.Attack;
     }
 
     private SpellCaptureOptions Options()
@@ -151,11 +153,11 @@ public partial class SpellTimelineWindow : Window
 
     private void ParametersChanged()
     {
-        if (cancel != null || replay) return;
+        if (cancel != null || replay || changingView) return;
         SpellCaptureOptions options = null;
         try { options = Options(); Field.Start = new Point(options.X, options.Y); }
         catch (ArgumentException) { }
-        dirty = data != null && (capturedOptions != options || capturedCard != CardPicker.SelectedIndex);
+        dirty = data != null && data.Options != options;
         TextureView.IsEnabled=data?.Options?.CaptureDrawing ?? CaptureDrawing.IsChecked==true;
         if (data == null) Inspector.IsVisible = CaptureParameters.IsChecked == true || CaptureLoops.IsChecked == true;
         Field.ShowOrigin = data == null || dirty;
@@ -164,93 +166,9 @@ public partial class SpellTimelineWindow : Window
 
     private void UpdateMessage()
     {
-        StateText.Text = Field.Placing ? "点击画布设置自机起点，然后重新采样。" :
+        StateText.Text = progressText ?? (Field.Placing ? "点击画布设置自机起点，然后重新采样。" :
             dirty ? "参数已改动。画面仍为上次采样，点击重新采样应用更改。" :
-            message.Length == 0 ? "选择一个阶段开始采样。自机固定，不射击，不执行实战消弹。" : message;
-    }
-
-    private async Task StartOrStop()
-    {
-        if (cancel != null) { cancel.Cancel(); return; }
-        SpellCaptureOptions options;
-        try { options = Options(); }
-        catch (ArgumentException ex) { StateText.Text = ex.Message; return; }
-        if (CardPicker.SelectedIndex < 0 || project==null || loading || replay) return;
-        Pause(); SetPlacing(false);
-        cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        Field.ClearArt();
-        TextureView.IsEnabled=options.CaptureDrawing;
-        UpdateButtons();
-        foreach (var control in new Control[] { CardPicker, SeedBox, PlayerX, PlayerY, FrameLimit, PlaceButton, CaptureParameters, CaptureLoops, CaptureDrawing }) control.IsEnabled = false;
-        CaptureButton.Content = "停止采样";
-        capturedCard = CardPicker.SelectedIndex;
-        capturedOptions = options;
-        Inspector.IsVisible = options.SampleParameters || options.SampleLoopVariables;
-        ResetInspector();
-        data?.Dispose(); data = new SpellTimeline();
-        Density.Data = data; Density.Frame = 1; Density.InvalidateVisual();
-        dirty = false; navigated = false; selected = 0; frame = 0;
-        Field.ShowOrigin = true; samples = Array.Empty<Sample>();
-        Field.Curves = Array.Empty<LaserPoint>();
-        ViewTitle.Text = labels[capturedCard];
-        TimeText.Text = "0 / 0 帧   ·   0.00 s";
-        SetTransport(false); RefreshField();
-        message = "正在加载项目脚本和绘制资源…"; UpdateMessage();
-        try
-        {
-            await data.CaptureAsync(project, spells[capturedCard], options, () =>
-            {
-                if (closed) return;
-                message = $"采样中   {data.Count:N0} / {Math.Min(spells[capturedCard].Duration,options.Frames):N0} 帧    ·    可拖动查看已完成的帧";
-                if(options.CaptureDrawing && !ReferenceEquals(Field.Atlas?.Sprites,data.Resources.Images))
-                {
-                    var replacement=new Atlas(data);
-                    Field.Atlas?.Release();Field.Atlas=replacement;
-                    if(frame>0)Field.SetDraws(Field.Commands);
-                }
-                Field.ShowOrigin = false;
-                SetTransport(true);
-                if (frame == 0) ShowFrame(1);
-                else UpdateTime();
-                Density.InvalidateVisual(); UpdateMessage();
-            }, cancel.Token);
-            if (closed) return;
-            message = data.EndReason switch
-            {
-                "limit" => "已达 384 MiB 采样上限，可查看已记录的帧。",
-                "parameters" => "单帧参数过多，已保留之前的帧。可关闭帧内循环采样后重试。",
-                "end" => "整段采样完成",
-                _ => "采样完成"
-            };
-            if(options.CaptureDrawing && data.Resources.Images.Any(i=>i.Path.Length>0 && !data.Textures.ContainsKey(i.Path)))
-                message += "    ·    缺少部分贴图，请检查 THlib 资源";
-            if (frame == 1 && !navigated && !timer.IsEnabled)
-            {
-                int first = 0;
-                while (first < data.Count && data.Bullets(first) == 0) first++;
-                if (first < data.Count) { selected=2; ShowFrame(Math.Min(data.Count, first + 61)); RefreshSelection(true); }
-            }
-        }
-        catch (OperationCanceledException) { message = "采样已停止"; }
-        catch (Exception ex) { message = "采样失败  " + ex.Message.Split('\n')[0]; if (!closed) await Explain(ex); }
-        finally
-        {
-            cancel.Dispose(); cancel = null; UpdateButtons();
-            if (closed) data?.Dispose();
-            else
-            {
-                foreach (var control in new Control[] { CardPicker, SeedBox, PlayerX, PlayerY, FrameLimit, PlaceButton, CaptureParameters, CaptureLoops, CaptureDrawing }) control.IsEnabled = true;
-                CaptureButton.Content = "重新采样";
-                if (data.Count == 0) { data.Dispose(); data = null; Density.Data = null; Field.ClearArt(); Field.ShowOrigin=true; UpdateButtons(); }
-                else
-                {
-                    message += $"    ·    种子 {options.Seed}    ·    起点 ({options.X}, {options.Y})";
-                    SetTransport(true);
-                    if (frame == 0) ShowFrame(1);
-                }
-                UpdateMessage();
-            }
-        }
+            message.Length == 0 ? "选择一个阶段开始采样。自机固定，不射击，不执行实战消弹。" : message);
     }
 
     private void SetTransport(bool enabled)

@@ -67,7 +67,10 @@ internal sealed class SpellTimeline : IDisposable
         Dictionary<string,string> Code,Dictionary<string,byte[]> Textures,int Frames);
     private readonly record struct Entry(long Offset,int Count,int Bullets,int Draws,int Packed,int Raw,int Size);
     private readonly List<Entry> index=new();
-    private readonly FileStream stream;
+    private FileStream file;
+    private readonly string cachePath;
+    private FileStream stream => file ??= File.OpenRead(cachePath ?? throw new ObjectDisposedException(nameof(SpellTimeline)));
+    private long cachedLength;
     private readonly long frameStart;
     private const int RowBytes=60,HeaderBytes=32,MaxBytes=384*1024*1024;
     private const string Magic="LSTGTL01";
@@ -79,7 +82,7 @@ internal sealed class SpellTimeline : IDisposable
     public Phase Card { get; private set; }
     public SpellCaptureOptions Options { get; private set; }
     public int Count=>index.Count;
-    public long Bytes=>stream.Length-frameStart;
+    public long Bytes=>(file?.Length ?? cachedLength)-frameStart;
     public int Bullets(int frame)=>index[frame].Bullets;
     public string ClassName(Sample item)=>Resources.Labels.ElementAtOrDefault(item.NameId-1)??"";
     public string Source(Sample item)=>Resources.Sources.ElementAtOrDefault(item.Source-1)??"";
@@ -87,17 +90,35 @@ internal sealed class SpellTimeline : IDisposable
     public string EndReason { get; private set; }
     public IReadOnlyDictionary<string,byte[]> Textures=>textures;
 
-    public SpellTimeline()
+    public SpellTimeline(string cacheDirectory=null)
     {
-        stream=new FileStream(Path.Combine(Path.GetTempPath(),$"lstgtimeline-{Guid.NewGuid():N}.frames"),
-            FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,65536,FileOptions.DeleteOnClose);
+        var path=Path.Combine(cacheDirectory??Path.GetTempPath(),$"lstgtimeline-{Guid.NewGuid():N}.frames");
+        if(cacheDirectory!=null)cachePath=path;
+        file=new FileStream(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,65536,
+            cachePath==null ? FileOptions.DeleteOnClose : FileOptions.None);
     }
     private SpellTimeline(FileStream input)
     {
-        stream=input;
+        file=input;
         frameStart=input.Position;
     }
-    public void Dispose()=>stream.Dispose();
+    // Keep only the index and replay resources for inactive cards. Reopen
+    // the frame file lazily so an entire catalog doesn't need hundreds of handles.
+    public void Suspend()
+    {
+        if(cachePath==null || file==null)return;
+        cachedLength=file.Length;
+        file.Dispose();
+        file=null;
+        parameterFrame=-1;
+        parameters=null;
+    }
+    public void Dispose()
+    {
+        file?.Dispose();
+        file=null;
+        if(cachePath!=null)File.Delete(cachePath);
+    }
     public SpellParameters Parameters(int frame)
     {
         if (frame==parameterFrame) return parameters;
@@ -160,6 +181,7 @@ internal sealed class SpellTimeline : IDisposable
     }
     private void Append(ReadOnlySpan<byte> bytes,Action<int> load)
     {
+        var bytesToWrite=bytes;
         if(stream.Length+bytes.Length>MaxBytes) throw new InvalidDataException("回放超出 384 MiB。");
         var blockStart=stream.Length;
         long pos=blockStart;
@@ -173,6 +195,8 @@ internal sealed class SpellTimeline : IDisposable
                 pos+=n;bytes=bytes[n..];
             }
             load?.Invoke(revision);
+            stream.Position=blockStart;
+            stream.Write(bytesToWrite);
         }
         catch { index.RemoveRange(previous,index.Count-previous);throw; }
     }
@@ -188,10 +212,11 @@ internal sealed class SpellTimeline : IDisposable
             textures.Add(path,File.ReadAllBytes(f));
         }
     }
-    public async Task CaptureAsync(SoloProject project, Phase card,SpellCaptureOptions options,Action progress,CancellationToken cancel)
+    public async Task CaptureAsync(SoloProject project, Phase card,SpellCaptureOptions options,Action progress,CancellationToken cancel,bool notifyStart=false)
     {
         options.Validate();
         Options=options;Card=card;
+        if(notifyStart)progress();
         using var worker=new Worker();
         await Task.Run(()=>project.Prepare(worker,card,options,code),cancel);
         int revision=0,chunk=0;
@@ -212,8 +237,7 @@ internal sealed class SpellTimeline : IDisposable
                 var f=worker.PathOf("block"+chunk);
                 var block=File.ReadAllBytes(f);
                 Append(block,Load);
-                stream.Position=stream.Length;
-                stream.Write(block);File.Delete(f);chunk++;changed=true;
+                File.Delete(f);chunk++;changed=true;
             }
             if (changed)progress();
         }

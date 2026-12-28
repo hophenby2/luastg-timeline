@@ -44,6 +44,43 @@ internal static class Verification
                 return i<0?fallback:int.Parse(args[i+1],CultureInfo.InvariantCulture);
             }
             var catalog=await SoloProject.Open(args[1],CancellationToken.None);
+            if(args.Contains("--batch"))
+            {
+                var settings=new SpellCaptureOptions(Num("--seed",817),Num("--x",0),Num("--y",-176),
+                    Num("--frames",catalog.Phases[0].Duration),!args.Contains("--no-params"),!args.Contains("--no-loops"),!args.Contains("--no-art"));
+                using var session=new CaptureSession();
+                var jobs=CaptureSession.Plan(catalog.Phases,0,settings,true,args.Contains("--frames"));
+                var done=new List<int>();
+                var result=new CaptureResult();
+                var snapshots=new Dictionary<int,SpellTimeline>();
+                await session.Run(catalog,jobs,true,result,p=>
+                {
+                    if(!p.Finished || p.Slot==null)return;
+                    var t=p.Slot.Timeline;
+                    done.Add(t.Card.Id);
+                    snapshots.Add(t.Card.Id,t);
+                    log.WriteLine($"CARD {t.Card.Id} frames={t.Count} complete={p.Slot.Complete}");
+                    t.Suspend();
+                },CancellationToken.None);
+                if(result.Errors.Count>0 || !done.SequenceEqual(jobs.Select(j=>j.Phase.Id)))
+                    throw new InvalidDataException("批量顺序或采样异常 "+string.Join("\n",result.Errors));
+                foreach(var j in jobs.AsEnumerable().Reverse())
+                {
+                    var t=session.Find(catalog.Root,j.Phase.Id).Timeline;
+                    int f=t.Count-1;
+                    if(t!=snapshots[j.Phase.Id] || t.Read(f).Length==0 ||
+                        (t.Drawing(f).Length>0)!=settings.CaptureDrawing ||
+                        (t.Parameters(f)!=null)!=(settings.SampleParameters||settings.SampleLoopVariables))
+                        throw new InvalidDataException("恢复缓存失败 "+j.Phase.Id);
+                    t.Suspend();
+                }
+                var second=new CaptureResult();
+                await session.Run(catalog,jobs.Where(j=>session.Find(catalog.Root,j.Phase.Id).Complete).ToArray(),
+                    true,second,_=>throw new InvalidOperationException("已完成阶段重复运行"),CancellationToken.None);
+                if(second.Reused!=result.Captured)throw new InvalidDataException("缓存命中数异常");
+                log.WriteLine($"PASS batch count={session.Count} frames={snapshots.Values.Sum(t=>t.Count)} reused={second.Reused} partial={result.Partial} MiB={session.Bytes/1048576.0:F1}");
+                return 0;
+            }
             int id=Num("--id",0);
             var cards=catalog.Phases.Where(p=>id==0||p.Id==id).ToArray();
             if(cards.Length==0)throw new InvalidOperationException("找不到卡号。");
