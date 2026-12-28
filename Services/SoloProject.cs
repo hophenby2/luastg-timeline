@@ -55,7 +55,8 @@ internal sealed record SoloProject(string Root, string Input, Phase[] Phases)
         return new(root,input,phases);
     }
 
-    public void Prepare(Worker worker,Phase phase,SpellCaptureOptions opt,Dictionary<string,string> sources)
+    public void Prepare(Worker worker,Phase phase,SpellCaptureOptions opt,Dictionary<string,string> sources,
+        Dictionary<string,string> inputs)
     {
         var directory=Local(Root,Solo);
         var iter=new EnumerationOptions { RecurseSubdirectories=true, AttributesToSkip=FileAttributes.ReparsePoint, MaxRecursionDepth=4 };
@@ -72,6 +73,7 @@ internal sealed record SoloProject(string Root, string Input, Phase[] Phases)
             if(family!=null && file.StartsWith(family+"/",StringComparison.Ordinal) && file!=module &&
                 family!=Solo+"/river" && file!=family+"/art.lua") continue;
             string text=File.ReadAllText(Local(Root,file));
+            inputs[file]=Digest(text);
             var leaf=Path.GetFileNameWithoutExtension(file);
             if (leaf=="patterns" || file==module || leaf=="solo" || leaf=="figures")
                 sources[file]=text;
@@ -106,8 +108,15 @@ internal sealed record SoloProject(string Root, string Input, Phase[] Phases)
             worker.Write(file,text);
         }
         foreach (var name in new[]{"bullet.lua","bulletStyle.lua"})
-            worker.Write(name,File.ReadAllText(Local(Root,"THlib/bullet/"+name)));
+        {
+            string path="THlib/bullet/"+name;
+            string text=File.ReadAllText(Local(Root,path));
+            inputs[path]=Digest(text);
+            worker.Write(name,text);
+        }
     }
+    internal static string Digest(string text)=>Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     private static string ReplaceOnce(string text,string needle,string replacement)
     {
         if (text.IndexOf(needle,StringComparison.Ordinal) is var pos &&

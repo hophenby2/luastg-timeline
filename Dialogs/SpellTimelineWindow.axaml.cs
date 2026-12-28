@@ -45,13 +45,16 @@ public partial class SpellTimelineWindow : Window
         public string Y => Item.Y.ToString("0.0", Inv);
     }
 
-    public SpellTimelineWindow()
+    public SpellTimelineWindow() : this(null) {}
+    internal SpellTimelineWindow(string storageRoot)
     {
+        session=new CaptureSession(storageRoot);
         InitializeComponent();
         OpenButton.Click+=async (_,_)=>await Browse(false);
         StartOpen.Click+=async (_,_)=>await Browse(false);
         FolderButton.Click+=async (_,_)=>await Browse(true);
         RefreshButton.Click+=async (_,_)=>await LoadPath(project?.Input,CardPicker.SelectedIndex);
+        SaveButton.Click+=async (_,_)=>await SaveDefault();
         ExportButton.Click+=async (_,_)=>await SaveAs();
         SourceButton.Click+=async (_,_)=>await ShowSource();
         ParentButton.Click+=(_,_)=>GoParent();
@@ -117,6 +120,7 @@ public partial class SpellTimelineWindow : Window
         };
         Closing += (_, e) =>
         {
+            if(saving){e.Cancel=true;closePending=true;return;}
             if(cancel==null)return;
             e.Cancel=true;
             closePending=true;
@@ -185,7 +189,7 @@ public partial class SpellTimelineWindow : Window
         if(e.KeyModifiers.HasFlag(OperatingSystem.IsMacOS()?KeyModifiers.Meta:KeyModifiers.Control))
         {
             if(e.Key==Key.O){e.Handled=true;_ = Browse(false);return;}
-            if(e.Key==Key.S){e.Handled=true;_ = SaveAs();return;}
+            if(e.Key==Key.S){e.Handled=true;_ = replay || e.KeyModifiers.HasFlag(KeyModifiers.Shift)?SaveAs():SaveDefault();return;}
             if(e.Key==Key.R && project!=null){e.Handled=true;_ = LoadPath(project.Input,CardPicker.SelectedIndex);return;}
         }
         if (e.Key == Key.C && e.KeyModifiers.HasFlag(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control) && ParameterList.IsKeyboardFocusWithin

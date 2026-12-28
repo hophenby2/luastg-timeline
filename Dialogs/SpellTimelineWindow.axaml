@@ -52,7 +52,8 @@
         <Button Name="OpenButton" Content="打开文件" ToolTip.Tip="打开攻击 Lua 或 .lstgtimeline 回放"/>
         <Button Name="FolderButton" Content="工程目录" />
         <Button Name="RefreshButton" Content="重新加载" IsEnabled="False"/>
-        <Button Name="ExportButton" Content="保存回放" IsEnabled="False"/>
+        <Button Name="SaveButton" Content="保存" IsEnabled="False" Background="#17635F" Foreground="White"/>
+        <Button Name="ExportButton" Content="另存为…" IsEnabled="False" ToolTip.Tip="将当前阶段另存为独立回放，或将全部阶段导出到新文件夹"/>
       </StackPanel>
     </Grid>
     <Grid Grid.Row="1" ColumnDefinitions="*,92,72,72,88,150,138,108" ColumnSpacing="10" Margin="0,0,0,12">

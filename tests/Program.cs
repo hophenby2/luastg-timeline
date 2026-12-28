@@ -24,7 +24,8 @@ internal class Program
         using var ui=HeadlessUnitTestSession.StartNew(typeof(Program));
         await ui.Dispatch(async () =>
         {
-            var w=new SpellTimelineWindow();
+            var testDir=Directory.CreateTempSubdirectory("timeline-test-").FullName;
+            var w=new SpellTimelineWindow(testDir);
             w.Show();
             await w.LoadPath(args[0]);
             T Get<T>(string name) where T : Control=>w.FindControl<T>(name)??throw new Exception(name);
@@ -114,6 +115,7 @@ internal class Program
             await Confirm("取消");
             Check(timeline.Data==all[1] && clear.IsEnabled,"clear dismissed");
             await Confirm("清空缓存");
+            await Until(()=>batch.IsEnabled);
             Check(!clear.IsEnabled && timeline.Data==null && field.Commands.Length==0,"clear all");
             picker.SelectedIndex=0;
             Check(timeline.Data==null,"clear other cards");
@@ -132,12 +134,70 @@ internal class Program
             await Until(()=>single.IsEnabled);
             Check(timeline.Data!=partial && timeline.Data.Count==120 && status.Text.Contains("新采 10"),status.Text);
             Console.WriteLine("PASS clear, stop, partial restore and restart");
+            picker.SelectedIndex=3;
+            timeline.Seek(102);
+            id=field.Items.First(o=>o.Type==SpellTimeline.Kind.Bullet).Id;
+            field.Pick(id);
+            var save=Get<Button>("SaveButton");
+            Click(save);
+            await Until(()=>batch.IsEnabled);
+            string folder=Directory.GetDirectories(testDir).Single();
+            var paths=Directory.GetFiles(folder,"*.lstgtimeline");
+            Check(paths.Length==10 && status.Text.Contains("本次写入 10") && !clear.IsEnabled,status.Text);
+            Check(timeline.Frame==102 && field.Selected==id && field.Commands.Length>0,"selection after save");
+            var previous=paths.ToDictionary(p=>p,p=>File.GetLastWriteTimeUtc(p));
+            Click(save);
+            await Until(()=>batch.IsEnabled);
+            Check(status.Text.Contains("本次写入 0") && previous.All(k=>File.GetLastWriteTimeUtc(k.Key)==k.Value),"incremental save");
+            w.Close();
+            await Until(()=>!w.IsVisible);
+            w=new SpellTimelineWindow(testDir);
+            w.Show();
+            await w.LoadPath(args[0]);
+            picker=Get<ComboBox>("CardPicker");
+            timeline=Get<BulletDensity>("Density");
+            field=Get<SpellField>("Field");
+            status=Get<TextBlock>("StateText");
+            limit=Get<TextBox>("FrameLimit");
+            batch=Get<Button>("BatchButton");
+            single=Get<Button>("CaptureButton");
+            save=Get<Button>("SaveButton");
+            Check(picker.SelectedIndex==3 && timeline.Frame==102 && field.Selected==id,"persisted playhead");
+            Click(batch);
+            Check(single.IsEnabled && status.Text.Contains("复用 10"),status.Text);
+            picker.SelectedIndex=1;
+            Check(timeline.Data.Card.Id==921702 && timeline.Data.Parameters(89)!=null && field.Commands.Length>0,"restored recording");
+            Get<TextBox>("SeedBox").Text="503";
+            Click(single);
+            await Until(()=>batch.IsEnabled);
+            Click(save);
+            await Until(()=>batch.IsEnabled);
+            Check(status.Text.Contains("本次写入 1") && previous.Count(k=>File.GetLastWriteTimeUtc(k.Key)!=k.Value)==1,status.Text);
+            Console.WriteLine("PASS default save, restart, selected object and incremental replacement");
+            using(var storage=new CaptureSession(testDir))
+            {
+                var catalog=await SoloProject.Open(args[0],timeout.Token);
+                storage.Restore(catalog,storage.Scan(catalog,timeout.Token));
+                var target=Path.Combine(testDir,"export");
+                Check(await storage.SaveAll(catalog,921701,null,target)==10,"export");
+                using var exported=SpellTimeline.Open(Path.Combine(target,"921702.lstgtimeline"));
+                Check(exported.Options.Seed==503 && exported.Count==120,"exported replay");
+                Check(storage.Folder(catalog with { Root=catalog.Root+"2" })!=folder,"project isolation");
+                var stale=catalog with { Phases=[catalog.Phases[0] with { Attack="other" }] };
+                Check(storage.Scan(stale,timeout.Token).Skipped==1,"changed phase");
+            }
+            var broken=Path.Combine(folder,"921710.lstgtimeline");
+            File.WriteAllBytes(broken,[0,1,2]);
+            await w.LoadPath(args[0]);
+            Check(Get<TextBlock>("CacheStatus").Text.Contains("9/10") && status.Text.Contains("1 份异常"),"damaged recording");
+            Console.WriteLine("PASS export, project isolation, changed metadata and damaged file");
             limit.Text="3000";
             Click(batch);
             await Until(()=>timeline.Data?.Count>0);
             w.Close();
             await Until(()=>!w.IsVisible);
             Console.WriteLine("PASS close while running");
+            Directory.Delete(testDir,true);
             return true;
         },timeout.Token);
     }

@@ -44,6 +44,35 @@ internal static class Verification
                 return i<0?fallback:int.Parse(args[i+1],CultureInfo.InvariantCulture);
             }
             var catalog=await SoloProject.Open(args[1],CancellationToken.None);
+            if(args.Contains("--saved"))
+            {
+                using var session=new CaptureSession();
+                var saved=session.Scan(catalog,CancellationToken.None);
+                session.Restore(catalog,saved);
+                int frames=0,complete=0;
+                foreach(var card in catalog.Phases)
+                {
+                    var slot=session.Find(catalog.Root,card.Id);
+                    if(slot==null)continue;
+                    var t=slot.Timeline;
+                    foreach(int i in new[]{0,Math.Min(card.Delay+30,t.Count-1),t.Count-1})
+                    {
+                        var rows=t.Read(i);
+                        if(rows.Length<3 || (t.Drawing(i).Length>0)!=t.Options.CaptureDrawing ||
+                            ((t.Options.SampleParameters || t.Options.SampleLoopVariables) && t.Parameters(i)?.Count!=rows.Length))
+                            throw new InvalidDataException($"存档校验失败 {card.Id} 第 {i+1} 帧");
+                    }
+                    frames+=slot.Count;
+                    if(slot.Complete)
+                    {
+                        complete++;
+                        if(!slot.Matches(card,slot.Options))throw new InvalidDataException("已完成存档未被复用");
+                    }
+                    slot.Suspend();
+                }
+                log.WriteLine($"RESTORE count={session.Count}/{catalog.Phases.Length} frames={frames} reusable={complete} stale={saved.Skipped} invalid={saved.Invalid} path={session.Folder(catalog)}");
+                return session.Count>0 && saved.Invalid==0 ? 0 : 1;
+            }
             if(args.Contains("--batch"))
             {
                 var settings=new SpellCaptureOptions(Num("--seed",817),Num("--x",0),Num("--y",-176),
@@ -79,6 +108,11 @@ internal static class Verification
                     true,second,_=>throw new InvalidOperationException("已完成阶段重复运行"),CancellationToken.None);
                 if(second.Reused!=result.Captured)throw new InvalidDataException("缓存命中数异常");
                 log.WriteLine($"PASS batch count={session.Count} frames={snapshots.Values.Sum(t=>t.Count)} reused={second.Reused} partial={result.Partial} MiB={session.Bytes/1048576.0:F1}");
+                if(args.Contains("--save-default"))
+                {
+                    int written=await session.SaveAll(catalog,jobs[0].Phase.Id,null);
+                    log.WriteLine($"SAVED count={written} path={session.Folder(catalog)}");
+                }
                 return 0;
             }
             int id=Num("--id",0);

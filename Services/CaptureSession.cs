@@ -1,18 +1,56 @@
 namespace LuaSTGTimeline.Services;
 
-// Stored per application window. A slot owns one frame file and its last playhead.
-internal sealed class CaptureSlot(SpellTimeline timeline)
+// An inactive saved stage needs only its header. Never keep hundreds of files open.
+internal sealed class CaptureSlot : IDisposable
 {
-    public SpellTimeline Timeline { get; } = timeline;
+    private SpellTimeline loaded;
+    private SpellTimeline.Summary summary;
+    public string SavedPath { get; private set; }
     public int Frame, Selected;
     public bool Navigated;
+    public bool Saved => SavedPath!=null;
+    public bool Stale { get; set; }
+    public int Count => summary?.Frames ?? loaded.Count;
+    public long TemporaryBytes => Saved ? 0 : loaded.Bytes;
+    public Phase Card => summary?.Card ?? loaded.Card;
+    public SpellCaptureOptions Options => summary?.Options ?? loaded.Options;
+    public IReadOnlyDictionary<string,string> Inputs => summary?.Inputs ?? loaded.Inputs;
+    public string Reason => summary==null?loaded.EndReason:summary.Resources.Reason;
+    public bool Complete => (Reason is "end" or "frames") && Count==Math.Min(Options.Frames,Card.Duration);
+    public SpellTimeline Timeline
+    {
+        get
+        {
+            if(loaded!=null)return loaded;
+            var t=SpellTimeline.Open(SavedPath);
+            if(t.Card!=Card || t.Count!=Count || t.Options!=Options)
+            {
+                t.Dispose();
+                throw new InvalidDataException("存档已发生变化，请重新加载。");
+            }
+            return loaded=t;
+        }
+    }
 
-    public bool Complete => (Timeline.EndReason is "end" or "frames") &&
-        Timeline.Count==Math.Min(Timeline.Options.Frames,Timeline.Card.Duration);
-
+    public CaptureSlot(SpellTimeline timeline)=>loaded=timeline;
+    public CaptureSlot(string path,SpellTimeline.Summary info)
+    {
+        SavedPath=path;
+        summary=info;
+    }
+    public void Suspend()
+    {
+        if(!Saved)loaded?.Suspend();
+        else Dispose();
+    }
+    public void Dispose()
+    {
+        loaded?.Dispose();
+        loaded=null;
+    }
     public bool Matches(Phase card,SpellCaptureOptions options) =>
-        Complete && Timeline.Card==card && Timeline.Count==Math.Min(card.Duration,options.Frames) &&
-        (Timeline.Options with { Frames=options.Frames }) == options;
+        !Stale && Complete && Card==card && Count==Math.Min(card.Duration,options.Frames) &&
+        (Options with { Frames=options.Frames }) == options;
 }
 
 internal sealed record CaptureJob(int Index,Phase Phase,SpellCaptureOptions Options);
@@ -23,7 +61,7 @@ internal sealed class CaptureResult
     public List<string> Errors { get; } = [];
 }
 
-internal sealed class CaptureSession : IDisposable
+internal sealed partial class CaptureSession : IDisposable
 {
     private readonly Dictionary<(string Root,int Id),CaptureSlot> slots=new();
     private readonly string directory=Directory.CreateTempSubdirectory("lstg-timeline-").FullName;
@@ -31,7 +69,7 @@ internal sealed class CaptureSession : IDisposable
     private CaptureSlot current;
     private string currentRoot;
     public bool IsRunning(CaptureSlot slot) => slot!=null && slot==current;
-    public long Bytes => slots.Values.Sum(v=>v.Timeline.Bytes)+(current?.Timeline.Bytes??0);
+    public long Bytes => slots.Values.Sum(v=>v.TemporaryBytes)+(current?.TemporaryBytes??0);
     public int Count => slots.Count;
 
     public CaptureSlot Find(string root,int id)
@@ -54,11 +92,13 @@ internal sealed class CaptureSession : IDisposable
         Action<CaptureProgress> update,CancellationToken token)
     {
         if(current!=null)throw new InvalidOperationException("已有采样任务正在运行。");
+        var hashes=new Dictionary<string,string>();
         foreach(var job in jobs)
         {
             token.ThrowIfCancellationRequested();
             var key=(project.Root,job.Phase.Id);
             var prior=slots.GetValueOrDefault(key);
+            if(reuse && prior!=null)prior.Stale=!InputFilesMatch(project,prior.Inputs,hashes);
             if(reuse && prior?.Matches(job.Phase,job.Options)==true)
             {
                 result.Reused++;
@@ -91,13 +131,13 @@ internal sealed class CaptureSession : IDisposable
                 current=null;
                 // Never lose a valid recording when cancelling or failing a replacement.
                 bool keep=!failed && (slot.Complete || (slot.Timeline.Count>0 &&
-                    (prior==null || (!prior.Complete && prior.Timeline.Count<slot.Timeline.Count))));
+                    (prior==null || (!prior.Complete && prior.Count<slot.Timeline.Count))));
                 if(keep)
                 {
                     slots[key]=slot;
-                    prior?.Timeline.Dispose();
+                    prior?.Dispose();
                 }
-                else slot.Timeline.Dispose();
+                else slot.Dispose();
                 update(new CaptureProgress(job,keep?slot:prior,true));
             }
         }
@@ -106,8 +146,13 @@ internal sealed class CaptureSession : IDisposable
     public void Clear()
     {
         if(current!=null)throw new InvalidOperationException("请先停止采样。");
-        foreach(var slot in slots.Values)slot.Timeline.Dispose();
+        foreach(var slot in slots.Values)slot.Dispose();
         slots.Clear();
+    }
+    public void ClearTemporary()
+    {
+        foreach(var key in slots.Where(p=>!p.Value.Saved).Select(p=>p.Key).ToArray())
+            Forget(key.Root,key.Id);
     }
 
     public void Dispose()

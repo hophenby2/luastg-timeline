@@ -17,13 +17,15 @@ public partial class SpellTimelineWindow
         var idle=cancel==null && !loading;
         StartOpen.IsEnabled=OpenButton.IsEnabled=FolderButton.IsEnabled=idle;
         RefreshButton.IsEnabled=idle && project!=null;
-        ExportButton.IsEnabled=idle && data?.Count>0;
+        bool canSave=idle && project!=null && session.Available(project)>0;
+        SaveButton.IsEnabled=canSave;
+        ExportButton.IsEnabled=canSave || (idle && replay && data?.Count>0);
         bool ready=!loading && !replay && project!=null;
         CaptureButton.IsEnabled=ready && !batch;
         BatchButton.IsEnabled=ready && (idle || batch);
         BatchButton.Content=batch?"停止批量采样":"一键采样全部";
         CaptureButton.Content=replay?"回放模式":!batch && cancel!=null?"停止采样":data?.Count>0?"重新采样":"开始采样";
-        ClearCache.IsEnabled=idle && session.Count>0;
+        ClearCache.IsEnabled=idle && session.TemporaryCount>0;
         CardPicker.IsEnabled=ready && (idle || batch);
         foreach(var c in new Control[]{SeedBox,PlayerX,PlayerY,FrameLimit,PlaceButton,CaptureDrawing,CaptureLoops,CaptureParameters})
             c.IsEnabled=idle && !replay;
@@ -42,7 +44,7 @@ public partial class SpellTimelineWindow
         }
         catch(Exception ex){await Explain(ex);}
     }
-    internal async Task LoadPath(string path,int preferred=0)
+    internal async Task LoadPath(string path,int preferred=-1)
     {
         if(loading || cancel!=null || closed || string.IsNullOrWhiteSpace(path))return;
         loading=true; Pause();SetPlacing(false);UpdateButtons();
@@ -51,6 +53,7 @@ public partial class SpellTimelineWindow
             bool readOnly=path.EndsWith(".lstgtimeline",StringComparison.OrdinalIgnoreCase);
             StateText.Text=readOnly?"正在打开回放…":"正在读取符卡目录…";
             var next=readOnly?null:await SoloProject.Open(path,lifetime.Token);
+            var saved=readOnly?null:await Task.Run(()=>session.Scan(next,lifetime.Token),lifetime.Token);
             var recording=readOnly?await Task.Run(()=>SpellTimeline.Open(path)):null;
             if(closed){recording?.Dispose();return;}
             Atlas atlas=null;
@@ -63,14 +66,21 @@ public partial class SpellTimelineWindow
             bool leavingReplay=replay && !readOnly;
             LeavePhase();
             if(replay)data?.Dispose();
+            if(!readOnly)session.Restore(next,saved);
             replay=readOnly;project=next;
             Field.ClearArt();Field.Atlas=atlas;Field.ResetCamera();
             data=recording;
             spells=readOnly?[recording.Card]:next.Phases;
             choices=spells.Select(c=>new PhaseChoice(c)).ToArray();
             CardPicker.ItemsSource=choices;
+            if(!readOnly && preferred<0)
+            {
+                preferred=Array.FindIndex(spells,c=>c.Id==saved.Active && session.Find(project.Root,c.Id)!=null);
+                if(preferred<0)preferred=Array.FindIndex(spells,c=>session.Find(project.Root,c.Id)!=null);
+            }
             CardPicker.SelectedIndex=Math.Clamp(preferred,0,spells.Length-1);
             Welcome.IsVisible=false;
+            ToolTip.SetTip(StateText,null);
             frame=selected=0;dirty=navigated=false;
             samples=[];Density.Data=data;Density.Frame=0;Density.InvalidateVisual();
             Field.Trail.Clear();Field.ShowOrigin=!readOnly;
@@ -100,9 +110,15 @@ public partial class SpellTimelineWindow
             }
             else
             {
+                ToolTip.SetTip(SaveButton,"保存当前列表的全部采样到 "+session.Folder(project));
                 if(leavingReplay) CaptureParameters.IsChecked=CaptureLoops.IsChecked=CaptureDrawing.IsChecked=TextureView.IsChecked=true;
                 RefreshCacheStatus();
                 SelectPhase();
+                if(saved.Skipped+saved.Invalid>0)
+                {
+                    message=$"跳过 {saved.Skipped} 份脚本已更改的存档、{saved.Invalid} 份异常存档。  "+message;
+                    UpdateMessage();
+                }
             }
         }
         catch(OperationCanceledException) when(closed){}
@@ -110,27 +126,6 @@ public partial class SpellTimelineWindow
         finally { loading=false;UpdateButtons(); }
     }
 
-    private async Task SaveAs()
-    {
-        if(loading || cancel!=null || data?.Count is not >0)return;
-        Pause();
-        try
-        {
-            var file=await StorageProvider.SaveFilePickerAsync(new()
-            {
-                Title="保存独立回放（含使用的贴图和相关源码）",
-                SuggestedFileName=$"{data.Card.Id}-{data.Card.Attack}-{data.Options.Seed}.lstgtimeline",
-                FileTypeChoices=[RecordType],DefaultExtension="lstgtimeline"
-            });
-            if(file?.TryGetLocalPath() is not string dest)return;
-            if(!dest.EndsWith(".lstgtimeline",StringComparison.OrdinalIgnoreCase))dest+=".lstgtimeline";
-            loading=true;UpdateButtons();
-            data.Save(dest);
-            message="已保存  "+dest;UpdateMessage();
-        }
-        catch(Exception ex){await Explain(ex);}
-        finally {loading=false;UpdateButtons();}
-    }
     private void GoParent()
     {
         var row=samples.FirstOrDefault(o=>o.Id==selected);

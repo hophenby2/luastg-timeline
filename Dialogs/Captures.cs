@@ -11,6 +11,7 @@ internal sealed class PhaseChoice(Phase phase) : INotifyPropertyChanged
     public string Title { get; }=phase.ToString();
     public string Label { get; }=$"{phase.Id}   {phase.Name}";
     public string Status { get; private set; }="";
+    public override string ToString()=>Status+Title;
     public event PropertyChangedEventHandler PropertyChanged;
 
     public void Mark(string value)
@@ -23,7 +24,7 @@ internal sealed class PhaseChoice(Phase phase) : INotifyPropertyChanged
 
 public partial class SpellTimelineWindow
 {
-    private readonly CaptureSession session=new();
+    private readonly CaptureSession session;
     private CaptureSlot displayed;
     private bool batch,changingView,closePending;
     private string progressText;
@@ -32,17 +33,19 @@ public partial class SpellTimelineWindow
 
     private void RefreshCacheStatus()
     {
-        int complete=0;
+        int complete=0,saved=0;
         for(int i=0;i<spells.Length && project!=null;i++)
         {
             var slot=session.Find(project.Root,spells[i].Id);
-            if(slot?.Complete==true)complete++;
-            choices[i].Mark(slot==null?"":session.IsRunning(slot)?"采样中  ":slot.Complete?"✓  ":"部分  ");
+            if(slot?.Complete==true && !slot.Stale)complete++;
+            if(slot?.Saved==true)saved++;
+            choices[i].Mark(slot==null?"":session.IsRunning(slot)?"采样中  ":slot.Stale?"旧版  ":
+                !slot.Complete?"部分  ":slot.Saved?"已存  ":"✓  ");
         }
         double mib=session.Bytes/1048576.0;
         string size=mib<1024?$"{mib:0.#} MiB":$"{mib/1024:0.##} GiB";
-        CacheStatus.Text=project==null?"":$"已完成 {complete}/{spells.Length}";
-        ClearCache.Content=session.Count==0?"清空缓存":$"清空缓存  ·  {size}";
+        CacheStatus.Text=project==null?"":$"已完成 {complete}/{spells.Length}"+(saved==0?"":$"  ·  已存 {saved}");
+        ClearCache.Content=session.TemporaryCount==0?"清空缓存":$"清空缓存  ·  {size}";
     }
 
     private void LeavePhase()
@@ -51,7 +54,7 @@ public partial class SpellTimelineWindow
         displayed.Frame=frame;
         displayed.Selected=selected;
         displayed.Navigated=navigated;
-        if(!session.IsRunning(displayed))displayed.Timeline.Suspend();
+        if(!session.IsRunning(displayed))displayed.Suspend();
         displayed=null;
     }
 
@@ -63,8 +66,17 @@ public partial class SpellTimelineWindow
         SetPlacing(false);
         LeavePhase();
         var card=spells[index];
+        ToolTip.SetTip(StateText,null);
         displayed=session.Find(project.Root,card.Id);
-        data=displayed?.Timeline;
+        string error=null;
+        try { data=displayed?.Timeline; }
+        catch(Exception ex) when(displayed?.Saved==true && ex is not OutOfMemoryException)
+        {
+            error="无法读取存档，请重新采样。"+ex.Message;
+            session.Forget(project.Root,card.Id);
+            displayed=null;data=null;
+            RefreshCacheStatus();
+        }
         changingView=true;
         try
         {
@@ -98,7 +110,7 @@ public partial class SpellTimelineWindow
             Inspector.IsVisible=CaptureLoops.IsChecked==true || CaptureParameters.IsChecked==true;
             TextureView.IsEnabled=CaptureDrawing.IsChecked==true;
             Field.ShowOrigin=data?.Count is not >0;
-            message=data==null?"此阶段尚未采样。点击「开始采样」或「一键采样全部」。":
+            message=data==null?error??"此阶段尚未采样。点击「开始采样」或「一键采样全部」。":
                 session.IsRunning(displayed)?"正在采样…":Describe(displayed);
             SetTransport(!Field.ShowOrigin);
             if(data?.Count>0)
@@ -121,7 +133,8 @@ public partial class SpellTimelineWindow
     {
         var t=slot.Timeline;
         var options=t.Options;
-        string status=slot.Complete?"已缓存":t.EndReason=="limit"?"已达 384 MiB 上限，保留部分帧":"部分采样";
+        string status=slot.Stale?"脚本已更改，请重新采样":slot.Complete?(slot.Saved?"已从默认目录恢复":"已缓存"):
+            t.EndReason=="limit"?"已达 384 MiB 上限，保留部分帧":"部分采样";
         if(options.CaptureDrawing && t.Resources.Images.Any(i=>i.Path.Length>0 && !t.Textures.ContainsKey(i.Path)))
             status+="  ·  部分贴图缺失";
         return $"{status}   ·   {t.Count:N0} 帧   ·   种子 {options.Seed}   ·   起点 ({options.X}, {options.Y})";
@@ -152,9 +165,9 @@ public partial class SpellTimelineWindow
     private void OnProgress(CaptureProgress update)
     {
         var (job,slot,finished)=update;
-        var t=slot?.Timeline;
-        if(finished && slot!=displayed)t?.Suspend();
+        if(finished && slot!=displayed)slot?.Suspend();
         if(closed || closePending)return;
+        var t=finished && slot!=displayed?null:slot?.Timeline;
         if(!finished)
         {
             string prefix=batch?$"批量采样  {job.Index+1}/{spells.Length}    ·    {job.Phase.Id}  {job.Phase.Name}":"采样中";
@@ -236,7 +249,7 @@ public partial class SpellTimelineWindow
 
     private async Task ClearSession()
     {
-        if(loading || cancel!=null || session.Count==0)return;
+        if(loading || cancel!=null || session.TemporaryCount==0)return;
         Pause();
         var dialog=new Window{Title="清空本次采样缓存",SizeToContent=SizeToContent.WidthAndHeight,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,CanResize=false};
@@ -248,15 +261,15 @@ public partial class SpellTimelineWindow
         {
             Margin=new Thickness(24),Spacing=18,
             Children={
-                new TextBlock{Text=$"将清除本次运行中 {session.Count} 个阶段的临时采样。\n未保存的采样会丢失，已保存的回放不受影响。"},
+                new TextBlock{Text=$"将清除本次运行中 {session.TemporaryCount} 个阶段的临时采样。\n未保存的采样会丢失，已保存的回放不受影响。"},
                 new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,
                     Spacing=12,Children={keep,remove}}
             }
         };
         if(!await dialog.ShowDialog<bool>(this) || closed)return;
         LeavePhase();
-        session.Clear();
-        if(!replay)SelectPhase();
+        session.ClearTemporary();
+        if(!replay)await LoadPath(project.Input,CardPicker.SelectedIndex);
         RefreshCacheStatus();UpdateButtons();
     }
 }
