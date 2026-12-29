@@ -10,7 +10,7 @@ internal sealed partial class CaptureSession
         OperatingSystem.IsMacOS()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Library","Application Support")
             : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LuaSTG Timeline","Recordings");
+        "LuaSTG Timeline","Recordings-v2");
     private readonly string storeRoot;
     public CaptureSession(string storageRoot=null)=>storeRoot=storageRoot??DefaultRoot;
 

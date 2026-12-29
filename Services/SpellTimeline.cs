@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using System.IO.Compression;
 using System.Text.Json;
 using System.Globalization;
 using System.Text;
@@ -70,15 +68,15 @@ internal sealed class SpellTimeline : IDisposable
     internal record ReasonOnly(string Reason);
     internal record Summary(int Version,Phase Card,SpellCaptureOptions Options,ReasonOnly Resources,
         int Frames,Dictionary<string,string> Inputs,long FrameBytes);
-    private readonly record struct Entry(long Offset,int Count,int Bullets,int Draws,int Packed,int Raw,int Size);
-    private readonly List<Entry> index=new();
+    private readonly FrameBlocks blocks=new();
     private FileStream file;
     private readonly string cachePath;
     private FileStream stream => file ??= File.OpenRead(cachePath ?? throw new ObjectDisposedException(nameof(SpellTimeline)));
     private long cachedLength;
     private readonly long frameStart;
-    private const int RowBytes=60,HeaderBytes=32,MaxBytes=384*1024*1024;
-    private const string Magic="LSTGTL01";
+    private const int MaxBytes=384*1024*1024;
+    private const string Magic="LSTGTL02";
+    private const int Format=2;
     private int parameterFrame=-1;
     private SpellParameters parameters;
     private readonly Dictionary<string,string> code=new();
@@ -88,9 +86,10 @@ internal sealed class SpellTimeline : IDisposable
     public Manifest Resources { get; private set; }
     public Phase Card { get; private set; }
     public SpellCaptureOptions Options { get; private set; }
-    public int Count=>index.Count;
+    public int Count=>blocks.Count;
     public long Bytes=>(file?.Length ?? cachedLength)-frameStart;
-    public int Bullets(int frame)=>index[frame].Bullets;
+    public int Bullets(int frame)=>blocks.Bullets(frame);
+    public int DrawCount(int frame)=>blocks.Draws(frame);
     public string ClassName(Sample item)=>Resources.Labels.ElementAtOrDefault(item.NameId-1)??"";
     public string Source(Sample item)=>Resources.Sources.ElementAtOrDefault(item.Source-1)??"";
     public string SourceCode(Sample item)=>code.GetValueOrDefault(Source(item));
@@ -117,100 +116,38 @@ internal sealed class SpellTimeline : IDisposable
         cachedLength=file.Length;
         file.Dispose();
         file=null;
-        parameterFrame=-1;
+        ClearDecoded();
+    }
+    private void ClearDecoded()
+    {
+        blocks.ClearCache();
         parameters=null;
+        parameterFrame=-1;
     }
     public void Dispose()
     {
+        ClearDecoded();
         file?.Dispose();
         file=null;
         if(cachePath!=null)File.Delete(cachePath);
     }
     public SpellParameters Parameters(int frame)
     {
-        if (frame==parameterFrame) return parameters;
-        var e=index[frame];
-        if (e.Packed==0) return null;
-        stream.Position=e.Offset+e.Count*RowBytes;
-        parameters=new SpellParameters(stream,e.Packed,e.Raw);
+        if(frame==parameterFrame)return parameters;
+        var payload=blocks.Parameters(stream,frame);
+        parameters=payload.IsEmpty ? null : new SpellParameters(payload);
         parameterFrame=frame;
         return parameters;
     }
-    public Sample[] Read(int frame)
-    {
-        var e=index[frame];
-        stream.Position=e.Offset;
-        var result=new Sample[e.Count];
-        stream.ReadExactly(MemoryMarshal.AsBytes(result.AsSpan()));
-        return result;
-    }
+    public Sample[] Read(int frame)=>blocks.Objects(stream,frame).ToArray();
     public Sample? Find(int frame,int id)
     {
-        var e=index[frame];
-        stream.Position=e.Offset;
-        var pool=System.Buffers.ArrayPool<Sample>.Shared;
-        var rows=pool.Rent(e.Count);
-        try
-        {
-            var visible=rows.AsSpan(0,e.Count);
-            stream.ReadExactly(MemoryMarshal.AsBytes(visible));
-            foreach(ref readonly var o in visible) if(o.Id==id)return o;
-            return null;
-        }
-        finally { pool.Return(rows); }
+        foreach(ref readonly var item in blocks.Objects(stream,frame))
+            if(item.Id==id)return item;
+        return null;
     }
-    public Paint[] Drawing(int frame)
-    {
-        var e=index[frame];
-        if (e.Draws==0)return [];
-        stream.Position=e.Offset+e.Count*RowBytes+e.Packed;
-        var bytes=new byte[e.Size];
-        stream.ReadExactly(bytes);
-        var result=new Paint[e.Draws];
-        using var zip=new ZLibStream(new MemoryStream(bytes),CompressionMode.Decompress);
-        zip.ReadExactly(MemoryMarshal.AsBytes(result.AsSpan()));
-        return result;
-    }
+    public Paint[] Drawing(int frame)=>blocks.Drawing(stream,frame).ToArray();
 
-    private static int FrameSize(ReadOnlySpan<int> h,int expected,int limit)
-    {
-        if (h[0]!=expected || h[0]>limit || h[1] is <1 or >65536 || h[2]<0 || h[2]>h[1]
-            || h[3] is <0 or >131072 || h[4] is <0 or >67108864 || h[5] is <0 or >67108864
-            || h[6] is <0 or >16777216 || h[7]<1 || (h[3]==0)!=(h[6]==0) || (h[4]==0)!=(h[5]==0))
-            throw new InvalidDataException("无效的采样帧头。");
-        return HeaderBytes+h[1]*RowBytes+h[4]+h[6];
-    }
-    private int IndexFrame(ReadOnlySpan<byte> bytes,long pos,long available,out int revision)
-    {
-        if(bytes.Length<HeaderBytes)throw new InvalidDataException("帧头不完整。");
-        var h=MemoryMarshal.Cast<byte,int>(bytes[..HeaderBytes]);
-        int n=FrameSize(h,Count+1,Options.Frames);
-        if(available<n)throw new InvalidDataException("帧数据不完整。");
-        revision=h[7];
-        index.Add(new(pos+HeaderBytes,h[1],h[2],h[3],h[4],h[5],h[6]));
-        return n;
-    }
-    private void Append(ReadOnlySpan<byte> bytes,Action<int> load)
-    {
-        var bytesToWrite=bytes;
-        if(stream.Length+bytes.Length>MaxBytes) throw new InvalidDataException("回放超出 384 MiB。");
-        var blockStart=stream.Length;
-        long pos=blockStart;
-        int previous=index.Count;
-        int revision=0;
-        try
-        {
-            while (!bytes.IsEmpty)
-            {
-                int n=IndexFrame(bytes,pos,bytes.Length,out revision);
-                pos+=n;bytes=bytes[n..];
-            }
-            load?.Invoke(revision);
-            stream.Position=blockStart;
-            stream.Write(bytesToWrite);
-        }
-        catch { index.RemoveRange(previous,index.Count-previous);throw; }
-    }
     private void CollectAssets(string root)
     {
         if(!Options.CaptureDrawing)return;
@@ -247,7 +184,8 @@ internal sealed class SpellTimeline : IDisposable
                 cancel.ThrowIfCancellationRequested();
                 var f=worker.PathOf("block"+chunk);
                 var block=File.ReadAllBytes(f);
-                Append(block,Load);
+                if(stream.Length+block.Length>MaxBytes)throw new InvalidDataException("回放超出 384 MiB。");
+                blocks.Append(stream,block,Options.Frames,Load);
                 File.Delete(f);chunk++;changed=true;
             }
             if (changed)progress();
@@ -269,7 +207,7 @@ internal sealed class SpellTimeline : IDisposable
             using(var writer=new BinaryWriter(f,Encoding.UTF8,true))
             {
                 writer.Write(Encoding.ASCII.GetBytes(Magic));
-                var info=new Info(1,Card,Options,Resources with{Reason=EndReason??"partial"},code,textures,Count,inputs,Bytes);
+                var info=new Info(Format,Card,Options,Resources with{Reason=EndReason??"partial"},code,textures,Count,inputs,Bytes);
                 var bytes=JsonSerializer.SerializeToUtf8Bytes(info,SoloProject.Json);
                 if(bytes.Length>64*1024*1024)throw new InvalidDataException("回放资源过大。");
                 writer.Write(bytes.Length);writer.Write(bytes);
@@ -282,18 +220,19 @@ internal sealed class SpellTimeline : IDisposable
     private static byte[] ReadHeader(FileStream f)
     {
         using var reader=new BinaryReader(f,Encoding.UTF8,true);
-        if(Encoding.ASCII.GetString(reader.ReadBytes(8))!=Magic)throw new InvalidDataException("不是 Timeline 回放文件。");
+        if(Encoding.ASCII.GetString(reader.ReadBytes(8))!=Magic)
+            throw new InvalidDataException("仅支持新版分块回放（LSTGTL02）。旧版存档请使用 0.3.0 打开。");
         var len=reader.ReadInt32();
-        if(len is <=0 or >67108864 || f.Length-len-12 is <HeaderBytes or >MaxBytes)throw new InvalidDataException("记录长度异常。");
+        if(len is <=0 or >67108864 || f.Length-len-12 is <FrameBlocks.HeaderBytes or >MaxBytes)throw new InvalidDataException("记录长度异常。");
         return reader.ReadBytes(len);
     }
     internal static Summary Inspect(string path)
     {
         using var f=File.OpenRead(path);
         var meta=JsonSerializer.Deserialize<Summary>(ReadHeader(f),SoloProject.Json);
-        if(meta?.Version!=1 || meta.Card==null || meta.Options==null || meta.Resources==null ||
+        if(meta?.Version!=Format || meta.Card==null || meta.Options==null || meta.Resources==null ||
            meta.Frames is <1 or >36000 || meta.Frames>meta.Options.Frames ||
-           f.Length-f.Position<(long)meta.Frames*(HeaderBytes+RowBytes))
+           f.Length-f.Position<(long)meta.Frames*FrameBlocks.TableRow+FrameBlocks.HeaderBytes)
             throw new InvalidDataException("采样文件信息无效。");
         meta.Options.Validate();
         if(f.Length-f.Position!=meta.FrameBytes)throw new InvalidDataException("帧数据不完整。");
@@ -305,8 +244,9 @@ internal sealed class SpellTimeline : IDisposable
         try
         {
             var meta=JsonSerializer.Deserialize<Info>(ReadHeader(f),SoloProject.Json);
-            if(meta?.Version!=1 || meta.Card==null || meta.Options==null || meta.Resources?.Images==null || meta.Resources.Labels==null ||
+            if(meta?.Version!=Format || meta.Card==null || meta.Options==null || meta.Resources?.Images==null || meta.Resources.Labels==null ||
                meta.Resources.Sources==null || meta.Frames is <1 or >36000 || meta.Textures==null || meta.Code==null ||
+               meta.Frames>meta.Options.Frames || meta.FrameBytes!=f.Length-f.Position ||
                meta.Resources.Images.Any(i=>i?.Path==null) || meta.Textures.Values.Any(bytes=>bytes==null))
                 throw new InvalidDataException("不支持的回放版本。");
             meta.Options.Validate();
@@ -315,15 +255,7 @@ internal sealed class SpellTimeline : IDisposable
             foreach(var entry in meta.Textures)data.textures.Add(entry.Key,entry.Value);
             foreach(var entry in meta.Code)data.code.Add(entry.Key,entry.Value);
             if(meta.Inputs!=null)foreach(var entry in meta.Inputs)data.inputs.Add(entry.Key,entry.Value);
-            // Index the fixed-size headers without allocating a full recording on the heap.
-            Span<byte> header=stackalloc byte[HeaderBytes];
-            while(f.Position<f.Length)
-            {
-                long pos=f.Position;
-                f.ReadExactly(header);
-                f.Position=pos+data.IndexFrame(header,pos,f.Length-pos,out _);
-            }
-            if(data.Count!=meta.Frames)throw new InvalidDataException("记录帧数不匹配。");
+            data.blocks.ReadIndex(f,meta.Frames);
             return data;
         }
         catch { f.Dispose();throw; }

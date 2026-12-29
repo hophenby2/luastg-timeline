@@ -21,6 +21,7 @@ internal class Program
     {
         if(args.Length!=1)throw new ArgumentException("Pass a compatible journeys/steam.lua path");
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await BlockChecks.Run(timeout.Token);
         using var ui=HeadlessUnitTestSession.StartNew(typeof(Program));
         await ui.Dispatch(async () =>
         {
@@ -56,6 +57,18 @@ internal class Program
             await Until(()=>batch.IsEnabled);
             var first=timeline.Data;
             Check(first?.Count==128 && field.Commands.Length>0,"single capture");
+            var textures=Get<CheckBox>("TextureView");
+            textures.IsChecked=false;
+            timeline.Seek(64);
+            Check(field.Commands.Length==0 && timeline.Data.DrawCount(63)>0,"skip hidden drawings");
+            textures.IsChecked=true;
+            Check(field.Commands.Length==timeline.Data.DrawCount(63),"restore hidden drawings");
+            foreach(var n in new[]{32,33,97,96,1,127,128,65,63,64})
+            {
+                timeline.Seek(n);
+                Check(timeline.Frame==n && field.Items.Length==first.Read(n-1).Length &&
+                    first.Parameters(n-1).Count==field.Items.Length,"scrub "+n);
+            }
             timeline.Seek(104);
             int id=field.Items.First(o=>o.Type==SpellTimeline.Kind.Bullet).Id;
             field.Pick(id);

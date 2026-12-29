@@ -134,6 +134,7 @@ public partial class SpellTimelineWindow
         var t=slot.Timeline;
         var options=t.Options;
         string status=slot.Stale?"脚本已更改，请重新采样":slot.Complete?(slot.Saved?"已从默认目录恢复":"已缓存"):
+            t.EndReason=="parameters"?"单帧参数超过 64 MiB，保留之前的帧":
             t.EndReason=="limit"?"已达 384 MiB 上限，保留部分帧":"部分采样";
         if(options.CaptureDrawing && t.Resources.Images.Any(i=>i.Path.Length>0 && !t.Textures.ContainsKey(i.Path)))
             status+="  ·  部分贴图缺失";

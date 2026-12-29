@@ -65,7 +65,20 @@ public partial class SpellTimelineWindow : Window
             e.Handled=true;
             if(file!=null)await LoadPath(file);
         });
-        TextureView.IsCheckedChanged+=(_,_)=>{Field.Sprites=TextureView.IsChecked==true;Field.InvalidateVisual();};
+        TextureView.IsCheckedChanged+=(_,_)=>{
+            Field.Sprites=TextureView.IsChecked==true;
+            try
+            {
+                Field.SetDraws(Field.Sprites && data!=null && frame>0 ? data.Drawing(frame-1) : []);
+            }
+            catch(Exception ex) when(ex is IOException or InvalidDataException)
+            {
+                Pause();
+                Field.SetDraws([]);
+                StateText.Text="读取绘制指令失败  "+ex.Message;
+            }
+            Field.InvalidateVisual();
+        };
         CaptureDrawing.IsCheckedChanged+=(_,_)=>ParametersChanged();
         CardPicker.SelectionChanged += (_, _) =>
         {
@@ -242,8 +255,8 @@ public partial class SpellTimelineWindow : Window
         try
         {
             var rows=data.Read(f-1);
-            var drawing=data.Drawing(f-1);
-            if(replay && rows.Any(o=>o.Type>Kind.Shot || o.Id<=0 || !float.IsFinite(o.X+o.Y)))
+            var drawing=Field.Sprites?data.Drawing(f-1):[];
+            if((replay || displayed?.Saved==true) && rows.Any(o=>o.Type>Kind.Shot || o.Id<=0 || !float.IsFinite(o.X+o.Y)))
                 throw new InvalidDataException("对象数据无效。");
             samples=rows;
             Field.SetDraws(drawing);
@@ -258,7 +271,7 @@ public partial class SpellTimelineWindow : Window
         syncing = true; Scrubber.Value = frame; syncing = false;
         Density.Frame = frame; Density.InvalidateVisual();
         int t=frame-1-data.Card.Delay;
-        ClockLabel.Text=t<0 ? $"准备中  ·  还有 {-t} 帧" : $"发射时钟  t = {t}    ·    {Field.Commands.Length:N0} 次绘制";
+        ClockLabel.Text=t<0 ? $"准备中  ·  还有 {-t} 帧" : $"发射时钟  t = {t}    ·    {data.DrawCount(f-1):N0} 次绘制";
         UpdateTime(); RefreshField();
     }
 
@@ -367,12 +380,17 @@ public partial class SpellTimelineWindow : Window
                  item.BentLaser ? $"{item.A:0} 点 宽 {item.B:0.#}" : $"a {item.A:0.#}  b {item.B:0.#}");
             if (TraceBox.IsChecked == true)
             {
-                for (int i = frame - 1; i >= Math.Max(0, frame - 61); i--)
+                try
                 {
-                    var prior = i == frame - 1 ? item : data.Find(i, item.Id);
-                    if (prior == null) break;
-                    Field.Trail.Add(new Point(prior.Value.X, prior.Value.Y));
+                    for (int i = frame - 1; i >= Math.Max(0, frame - 61); i--)
+                    {
+                        var prior = i == frame - 1 ? item : data.Find(i, item.Id);
+                        if (prior == null) break;
+                        Field.Trail.Add(new Point(prior.Value.X, prior.Value.Y));
+                    }
                 }
+                catch(Exception ex) when(ex is IOException or InvalidDataException)
+                { StateText.Text="部分轨迹无法读取  "+ex.Message; }
             }
         }
         RefreshInspector(index >= 0);

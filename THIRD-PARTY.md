@@ -13,8 +13,10 @@ The following dependencies are also provided under the MIT license.
 
 See the separate notices in the packaged Notices directory for .NET,
 HarfBuzzSharp, SkiaSharp and Newtonsoft.Json.
-LuaJIT and zlib notices accompany their binaries in Runtime (in the
-source tree, under runtimes). macOS uses the system zlib.
+LuaJIT and Zstandard notices accompany their binaries in Runtime (in the
+source tree, under runtimes). The timeline codec statically includes
+[Zstandard 1.6.0](https://github.com/meta/zstd/releases/tag/v1.6.0)
+under its BSD license. See native/build.sh to rebuild the codec.
 The Boss Rush HD project, LuaSTG engine resources and recorded game frames
 are not distributed with this application.
 

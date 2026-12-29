@@ -151,6 +151,7 @@ internal sealed class Worker : IDisposable
         };
         info.Environment.Remove("LUA_INIT");
         info.Environment.Remove("LUA_INIT_5_1");
+        info.Environment["LSTG_CODEC"]=TimelineCodec.PathName;
         info.ArgumentList.Add("worker.lua");
         foreach(var arg in args)info.ArgumentList.Add(arg);
         using var child=Process.Start(info) ?? throw new IOException("无法启动采样进程。");

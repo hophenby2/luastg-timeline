@@ -165,9 +165,10 @@ for i=1,frames do
         end
     end
     describe()
-    if not codec.commit(i,#state.live,table.concat(lines),revision) then reason='limit';break end
+    local ok,why=codec.commit(i,#state.live,table.concat(lines),revision)
+    if not ok then reason=why;break end
 end
-codec.flush()
+if reason~='limit' and not codec.flush() then reason='limit' end
 -- Publish a final manifest after all names and source paths are known.
 local f=assert(io.open('metadata.json','wb'))
 f:write(codec.json({labels=labels,images=art.describe(),sources=inspect.sources,reason=reason}))

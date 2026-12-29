@@ -20,6 +20,7 @@ if [[ ${1:-both} != windows ]]; then
     done
     iconutil -c icns "$work/timeline.iconset" -o "$app/Contents/Resources/timeline.icns"
     chmod +x "$app/Contents/MacOS/Runtime/luajit"
+    codesign --force --sign - "$app/Contents/MacOS/Runtime/liblstgtimeline.dylib"
     codesign --force --sign - "$app/Contents/MacOS/Runtime/luajit"
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict "$app"
